@@ -81,6 +81,10 @@ int main(void)
 	fflush(stdout);
 	if (insmod_file("/fki.ko", "carve_base=0x140000000 carve_mb=1024") < 0)
 		printf("FKI_INSMOD_FAILED\n");
+	if (access("/dev/xnu-hostcall", F_OK) == 0)
+		printf("=== KVM-INIT: /dev/xnu-hostcall ready ===\n");
+	else
+		printf("HOSTCALL_DEV_MISSING\n");
 
 	printf("=== KVM-INIT: loading /xnu.ko (mode=1) ===\n");
 	fflush(stdout);
@@ -90,11 +94,48 @@ int main(void)
 
 	printf("=== KVM-INIT: loading /xnu.ko (mode=2) ===\n");
 	fflush(stdout);
-	const char *m2_args = access("/disk.img", F_OK) == 0
-		? "mode=2 ram_mb=256 idle_max=500 disk=/disk.img bootargs=\"-v serial=3 debug=0x8 rd=disk0s1\" image=xnu/kernel-m12.macho"
+	int has_disk = (access("/disk.img", F_OK) == 0);
+	if (has_disk) {
+		mkdir("/tmp", 0755);
+		int fbd = open("/tmp/fb.raw", O_CREAT | O_RDWR | O_TRUNC, 0644);
+		if (fbd >= 0)
+			close(fbd);
+		int ind = open("/tmp/input.in", O_CREAT | O_RDWR | O_TRUNC, 0644);
+		if (ind >= 0) {
+			struct { unsigned short type, code; int value; } ev[4] = {
+				{ 1, 30, 1 }, /* EV_KEY, KEY_A, down */
+				{ 0, 0, 0 },  /* EV_SYN, SYN_REPORT */
+				{ 1, 30, 0 }, /* EV_KEY, KEY_A, up */
+				{ 0, 0, 0 },  /* EV_SYN, SYN_REPORT */
+			};
+			write(ind, ev, sizeof(ev));
+			close(ind);
+		}
+	}
+	const char *m2_args = has_disk
+		? "mode=2 ram_mb=256 idle_max=500 disk=/disk.img fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"-v serial=3 debug=0x8 rd=disk0s1\" image=xnu/kernel-m12.macho"
 		: "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho";
 	if (insmod_file("/xnu.ko", m2_args) < 0)
 		printf("XNU_M2_INSMOD_FAILED\n");
+
+	if (has_disk) {
+		int fbd = open("/tmp/fb.raw", O_RDONLY);
+		if (fbd >= 0) {
+			static unsigned int fb[1280 * 800];
+			ssize_t tot = 0, r;
+			while (tot < (ssize_t)sizeof(fb) &&
+			       (r = read(fbd, (char *)fb + tot, sizeof(fb) - (size_t)tot)) > 0)
+				tot += r;
+			close(fbd);
+			unsigned long nonzero = 0;
+			for (size_t i = 0; i < 1280 * 800; i++) {
+				if (fb[i])
+					nonzero++;
+			}
+			printf("=== KVM-INIT: fb_dump verified: size=%zd px=%08x/%08x/%08x/%08x nonzero=%lu ===\n",
+			       tot, fb[0], fb[320], fb[640], fb[960], nonzero);
+		}
+	}
 
 	printf("=== KVM-INIT: dmesg (fki/xnu) ===\n");
 	fflush(stdout);

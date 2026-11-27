@@ -18,6 +18,11 @@ Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linu
    - Compiled and linked all 6 bridge kexts (`XnuCPU`, `XnuDisk`, `XnuDrm`, `XnuEthernet`, `XnuInput`, `XnuDisplay`) with **`0 problem slots`** in `kclink` vtable verification.
    - Implemented Ring-3 `IRETQ` / `SYSCALL` transition (`fki_x86_run_user` + `linux64_x86_return_to_user`), mounted an HFS+ root disk (`build/puredarwin-x86_64.img`), and executed `/sbin/launchd` (`tests/x86_64/pd_launchd_smoke.c`) in Ring 3 printing to `/dev/console` and halting cleanly via `SYS_reboot(RB_HALT)`.
 
+4. **M3 — `xnudrmd` (Venus/VirGL), Shared `1280x800` Framebuffer & Host Input**
+   - Built `gpu/xnu-drm/xnudrmd` (`-DXNUDRM_VIRGL` with `virglrenderer 1.3.0`) and verified `make -C gpu/xnu-drm test-virgl` on Intel Iris Xe (`/dev/dri/renderD128`).
+   - Wired `/dev/xnu-hostcall` (`LINUX64_CALL_HOSTCALL` -> `fki_hostcall`), `fb_dump`, `input_in` (`LINUX64_CALL_INPUT_READ`), and `fki_net_*` in `xnu-ko/arch/x86_64/xnu_main_x86_64.c`.
+   - Exposed `/dev/xnufb` from `kexts/XnuDisplay/XnuDisplay_x86_64.cpp` backed by the shared `boot_args.Video` `1280x800x4` framebuffer, added `__builtin_setjmp`/`__builtin_longjmp` syscall loop unwinding in `linux64_x86.c`, and verified end-to-end in QEMU/KVM (`fb_dump` = `4,096,000` bytes / `1,024,000` RGBW pixels, `input_in` delivering 32 bytes to `XnuInput`).
+
 ## Build & QEMU/KVM Verification
 
 > **Safety Note:** Never load `fki.ko` or `xnu.ko` on the host machine. All module tests run inside an isolated QEMU/KVM guest via `scripts/x86_64/run-kvm-test.sh`.

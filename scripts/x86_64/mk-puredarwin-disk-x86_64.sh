@@ -11,6 +11,14 @@ WORK="$ROOT/build/x86_64/mkdisk-work"
 KVER="$(uname -r)"
 MOD_DIR="/lib/modules/$KVER/kernel/fs"
 
+if [ "$LAUNCHD" = "$ROOT/build/x86_64/pd_launchd_smoke.macho" ] && \
+   [ ! -f "$LAUNCHD" -o "$ROOT/tests/x86_64/pd_launchd_smoke.c" -nt "$LAUNCHD" ]; then
+	mkdir -p "$ROOT/build/x86_64"
+	clang -target x86_64-apple-darwin -O2 -ffreestanding -nostdlib -fno-stack-protector -mno-red-zone \
+		-mno-sse -mno-avx -c "$ROOT/tests/x86_64/pd_launchd_smoke.c" -o "$ROOT/build/x86_64/pd_launchd_smoke.o"
+	"$ROOT/build/toolchain/bin/x86_64-apple-darwin20.4-ld" -arch x86_64 -static -e _start \
+		-o "$LAUNCHD" "$ROOT/build/x86_64/pd_launchd_smoke.o"
+fi
 [ -f "$LAUNCHD" ] || { echo "Missing $LAUNCHD" >&2; exit 1; }
 rm -rf "$WORK"
 mkdir -p "$WORK/initramfs"/{proc,sys,dev,mnt}

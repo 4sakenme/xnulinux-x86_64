@@ -1,35 +1,7 @@
-diff --git a/src/Kernel/xnu/Makefile b/src/Kernel/xnu/Makefile
-index 2ff5b367..ca69d541 100644
---- a/src/Kernel/xnu/Makefile
-+++ b/src/Kernel/xnu/Makefile
-@@ -2,11 +2,11 @@
- # Copyright (C) 1999-2020 Apple Inc. All rights reserved.
- #
- ifndef VERSDIR
--export VERSDIR := $(shell /bin/pwd)
-+export VERSDIR := $(shell pwd)
- endif
- 
- ifndef SRCROOT
--export SRCROOT := $(shell /bin/pwd)
-+export SRCROOT := $(shell pwd)
- endif
- ifndef OBJROOT
- export OBJROOT = $(SRCROOT)/BUILD/obj
-diff --git a/src/Kernel/xnu/SETUP/config/doconf b/src/Kernel/xnu/SETUP/config/doconf
-index 296699b3..3184bce8 100755
---- a/src/Kernel/xnu/SETUP/config/doconf
-+++ b/src/Kernel/xnu/SETUP/config/doconf
-@@ -1,4 +1,4 @@
--#!/bin/csh -f
-+#!/home/kuro/xnulinux/build/toolchain/bin/tcsh -f
- set path = ($path .)
- ######################################################################
- # HISTORY
-diff --git a/src/Kernel/xnu/bsd/conf/files b/src/Kernel/xnu/bsd/conf/files
+diff --git a/bsd/conf/files b/bsd/conf/files
 index 89d17309..4930e2d8 100644
---- a/src/Kernel/xnu/bsd/conf/files
-+++ b/src/Kernel/xnu/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
 @@ -177,6 +177,7 @@ bsd/net/ether_if_module.c		optional ether bound-checks
  bsd/net/ether_inet_pr_module.c		optional ether inet bound-checks
  bsd/net/ether_inet6_pr_module.c		optional ether inet bound-checks
@@ -38,92 +10,140 @@ index 89d17309..4930e2d8 100644
  bsd/net/if_mib.c			optional networking bound-checks
  bsd/net/if_vlan.c			optional vlan bound-checks
  bsd/net/if_fake.c			optional if_fake bound-checks
-diff --git a/src/Kernel/xnu/cmake/MakeInc.cmd.in b/src/Kernel/xnu/cmake/MakeInc.cmd.in
-index cd985e7f..f69c873e 100644
---- a/src/Kernel/xnu/cmake/MakeInc.cmd.in
-+++ b/src/Kernel/xnu/cmake/MakeInc.cmd.in
-@@ -109,18 +109,18 @@ ifeq ($(VERBOSE),YES)
- 	_vstdout =
- 	_vstderr =
- 	ifeq ($(XNU_TOOLCHAIN),xcode)
--		XCRUN = /usr/bin/xcrun -verbose
-+		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun -verbose
- 	else
--		XCRUN = /usr/local/osxcross/bin/xcrun -verbose
-+		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun -verbose
- 	endif
- else
- 	_v = @
- 	_vstdout = > /dev/null
- 	_vstderr = 2&> /dev/null
- 	ifeq ($(XNU_TOOLCHAIN),xcode)
--		XCRUN = /usr/bin/xcrun
-+		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun
- 	else
--		XCRUN = /usr/local/osxcross/bin/xcrun
-+		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun
- 	endif
- endif
- 
-@@ -342,25 +342,25 @@ REPLACECONTENTS = $(OBJROOT)/SETUP/replacecontents/replacecontents
- JSONCOMPILATIONDB = $(OBJROOT)/SETUP/json_compilation_db/json_compilation_db
- 
- # Standard BSD tools
--RM = /bin/rm -f
--RMDIR = /bin/rmdir
--CP = /bin/cp
--MV = /bin/mv
--LN = /bin/ln -fs
--CAT = /bin/cat
--MKDIR = /bin/mkdir -p
--CHMOD = /bin/chmod
--FIND = /usr/bin/find
--XARGS = /usr/bin/xargs
--PAX = /bin/pax
--BASENAME = /usr/bin/basename
--DIRNAME = /usr/bin/dirname
--TR = /usr/bin/tr
--TOUCH = /usr/bin/touch
--SLEEP = /bin/sleep
--AWK = /usr/bin/awk
--SED = /usr/bin/sed
--PLUTIL = /usr/bin/plutil
-+RM = rm -f
-+RMDIR = rmdir
-+CP = cp
-+MV = mv
-+LN = ln -fs
-+CAT = cat
-+MKDIR = mkdir -p
-+CHMOD = chmod
-+FIND = find
-+XARGS = xargs
-+PAX = pax
-+BASENAME = basename
-+DIRNAME = dirname
-+TR = tr
-+TOUCH = touch
-+SLEEP = sleep
-+AWK = awk
-+SED = sed
-+PLUTIL = plutil
- 
- #
- # Command to generate host binaries. Intentionally not
-diff --git a/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in b/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
-index 0c9be10e..c9c01c0a 100755
---- a/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
-+++ b/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
-@@ -1,4 +1,4 @@
--#! /bin/bash -
-+!/usr/bin/env bash
- #
- # Copyright (c) 2010 Apple Inc. All rights reserved.
- #
-diff --git a/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp b/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
+diff --git a/bsd/kern/linux64_host.c b/bsd/kern/linux64_host.c
+new file mode 100644
+index 00000000..00cb4951
+--- /dev/null
++++ b/bsd/kern/linux64_host.c
+@@ -0,0 +1,124 @@
++/*
++ * Copyright (c) 2026 xnulinux contributors. All rights reserved.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
++ * This file contains Original Code and/or Modifications of Original Code as defined in and that are subject to the Apple
++ * Public Source License Version 2.0 (the 'License'). You may not use this file except in compliance with the License.
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
++ */
++/*
++ * LINUX64 (xnulinux): the host's devices for the hosted system's drivers (kexts/), as kernel functions they import.
++ * Each is one call into the host (linux64/linux64_abi.h); off the host they do nothing.
++ *
++ *   XnuEthernet  linux64_net_send, linux64_net_recv    frames through the Linux netdev xnu0 (Linux routes and NATs)
++ *   XnuInput     linux64_input_read                    evdev records from the host
++ *   XnuEAN       linux64_store_rw                      the keystore file
++ *   XnuDisk      linux64_disk_size, linux64_disk_rw    the system disk
++ *   XnuDrm       linux64_hostcall                      messages to a Linux service (the GPU bridge, xnudrmd)
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <net/ethernet.h>
++#include <linux64/linux64.h>
++
++#define L64_FRAME_MAX   (ETHER_MAX_LEN + 64)
++#define L64_ENXIO       6       /* Linux's ENXIO: the host has no such device */
++
++/* One frame to the host: its length when sent, 0 when not. */
++long linux64_net_send(const void *frame, unsigned long length);
++long
++linux64_net_send(const void *frame, unsigned long length)
++{
++	struct linux64_buf_req q = { .buf = (void *)(uintptr_t)frame, .len = length, .result = 0 };
++
++	if (linux64_hook == 0 || length < ETHER_HDR_LEN || length > L64_FRAME_MAX) {
++		return 0;
++	}
++	linux64_call(LINUX64_CALL_NET_SEND, &q);
++	return q.result > 0 ? (long)length : 0;
++}
++
++/* The next frame from the host into buffer: its length, 0 when none waits. */
++long linux64_net_recv(void *buffer, unsigned long size);
++long
++linux64_net_recv(void *buffer, unsigned long size)
++{
++	struct linux64_buf_req q = { .buf = buffer, .len = size, .result = 0 };
++
++	if (linux64_hook == 0) {
++		return 0;
++	}
++	linux64_call(LINUX64_CALL_NET_RECV, &q);
++	return q.result > 0 ? q.result : 0;
++}
++
++/* Whole struct linux64_input_event records into buffer: their bytes, 0 when none wait. */
++long linux64_input_read(void *buffer, unsigned long size);
++long
++linux64_input_read(void *buffer, unsigned long size)
++{
++	struct linux64_buf_req q = { .buf = buffer, .len = size, .result = 0 };
++
++	if (linux64_hook == 0) {
++		return 0;
++	}
++	linux64_call(LINUX64_CALL_INPUT_READ, &q);
++	return q.result > 0 ? q.result : 0;
++}
++
++static long
++linux64_rw(enum linux64_call call, int write, void *buffer, unsigned long length, unsigned long offset)
++{
++	struct linux64_rw_req q = { .write = (uint64_t)write, .off = offset, .len = length, .buf = buffer, .result = -L64_ENXIO };
++
++	if (linux64_hook == 0) {
++		return -L64_ENXIO;
++	}
++	linux64_call(call, &q);
++	return q.result;
++}
++
++/* The keystore file: `length` bytes at `offset`; bytes moved, or a negative errno. */
++long linux64_store_rw(int write, void *buffer, unsigned long length, unsigned long offset);
++long
++linux64_store_rw(int write, void *buffer, unsigned long length, unsigned long offset)
++{
++	return linux64_rw(LINUX64_CALL_KEYSTORE_RW, write, buffer, length, offset);
++}
++
++/* The system disk: its size in bytes (0: none), and `length` bytes at `offset` (bytes moved, or a negative errno). */
++uint64_t linux64_disk_size(void);
++uint64_t
++linux64_disk_size(void)
++{
++	uint64_t size = 0;
++
++	if (linux64_hook != 0) {
++		linux64_call(LINUX64_CALL_DISK_SIZE, &size);
++	}
++	return size;
++}
++
++long linux64_disk_rw(int write, void *buffer, unsigned long length, unsigned long offset);
++long
++linux64_disk_rw(int write, void *buffer, unsigned long length, unsigned long offset)
++{
++	return linux64_rw(LINUX64_CALL_DISK_RW, write, buffer, length, offset);
++}
++
++/*
++ * A host call: len bytes at req to a Linux service, its reply into reply (at most max bytes). The reply's length, or a
++ * negative errno. The CPU waits in the call.
++ */
++long linux64_hostcall(const void *req, unsigned long len, void *reply, unsigned long max);
++long
++linux64_hostcall(const void *req, unsigned long len, void *reply, unsigned long max)
++{
++	struct linux64_hostcall_req q = { .req = req, .len = len, .reply = reply, .max = max, .result = -L64_ENXIO };
++
++	if (linux64_hook == 0) {
++		return -L64_ENXIO;
++	}
++	linux64_call(LINUX64_CALL_HOSTCALL, &q);
++	return q.result;
++}
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
 index 97c546c1..acf84b2b 100644
---- a/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
-+++ b/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
 @@ -2360,11 +2360,26 @@ public:
  OSDefineMetaClassAndStructors(IOPanicPlatform, IOPlatformExpert);
  
@@ -151,10 +171,10 @@ index 97c546c1..acf84b2b 100644
  	if (provider) {
  		platform_name = provider->getName();
  	}
-diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c b/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
+diff --git a/libkern/crypto/corecrypto_aes.c b/libkern/crypto/corecrypto_aes.c
 index 20ff4f1c..f918c1ff 100644
---- a/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
-+++ b/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
+--- a/libkern/crypto/corecrypto_aes.c
++++ b/libkern/crypto/corecrypto_aes.c
 @@ -31,10 +31,14 @@
  #include <corecrypto/ccmode.h>
  #include <corecrypto/ccaes.h>
@@ -206,10 +226,10 @@ index 20ff4f1c..f918c1ff 100644
  	const struct ccmode_cbc *cbc = g_crypto_funcs->ccaes_cbc_decrypt;
  	cccbc_iv_decl(cbc->block_size, ctx_iv);
  
-diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c b/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
+diff --git a/libkern/crypto/corecrypto_md5.c b/libkern/crypto/corecrypto_md5.c
 index 242dcdba..0e7d4310 100644
---- a/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
-+++ b/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
+--- a/libkern/crypto/corecrypto_md5.c
++++ b/libkern/crypto/corecrypto_md5.c
 @@ -37,9 +37,14 @@ MD5ToDi(const struct ccdigest_info *di, MD5_CTX *md5_ctx, struct ccdigest_ctx *d
  	memcpy(ccdigest_state_ccn(di, di_ctx), md5_ctx->state, di->state_size);
  }
@@ -248,10 +268,10 @@ index 242dcdba..0e7d4310 100644
  	const struct ccdigest_info *di = g_crypto_funcs->ccmd5_di;
  	ccdigest_di_decl(di, di_ctx);
  
-diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c b/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
+diff --git a/libkern/crypto/corecrypto_rand.c b/libkern/crypto/corecrypto_rand.c
 index d46815bc..95e4f90b 100644
---- a/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
-+++ b/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
+--- a/libkern/crypto/corecrypto_rand.c
++++ b/libkern/crypto/corecrypto_rand.c
 @@ -29,6 +29,7 @@
  #include <libkern/crypto/crypto_internal.h>
  #include <corecrypto/ccrng.h>
@@ -310,10 +330,10 @@ index d46815bc..95e4f90b 100644
 +	}
  	g_crypto_funcs->random_kmem_init_fn(ctx);
  }
-diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c b/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
+diff --git a/libkern/crypto/corecrypto_sha1.c b/libkern/crypto/corecrypto_sha1.c
 index 5fd982b7..6421a6d1 100644
---- a/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
-+++ b/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
+--- a/libkern/crypto/corecrypto_sha1.c
++++ b/libkern/crypto/corecrypto_sha1.c
 @@ -37,9 +37,14 @@ SHA1ToDi(const struct ccdigest_info *di, SHA1_CTX *sha1_ctx, struct ccdigest_ctx
  	memcpy(ccdigest_state_ccn(di, di_ctx), sha1_ctx->h.b8, di->state_size);
  }
@@ -352,10 +372,10 @@ index 5fd982b7..6421a6d1 100644
  	const struct ccdigest_info *di = g_crypto_funcs->ccsha1_di;
  	ccdigest_di_decl(di, di_ctx);
  
-diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c b/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
+diff --git a/libkern/crypto/corecrypto_sha2.c b/libkern/crypto/corecrypto_sha2.c
 index 7392f0c2..6dab1a14 100644
---- a/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
-+++ b/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
+--- a/libkern/crypto/corecrypto_sha2.c
++++ b/libkern/crypto/corecrypto_sha2.c
 @@ -33,10 +33,14 @@
  #include <corecrypto/ccdigest.h>
  
@@ -394,10 +414,10 @@ index 7392f0c2..6dab1a14 100644
  	const struct ccdigest_info *di;
  	di = g_crypto_funcs->ccsha256_di;
  
-diff --git a/src/Kernel/xnu/osfmk/conf/files.x86_64 b/src/Kernel/xnu/osfmk/conf/files.x86_64
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
 index d6ca6f41..6b700cfb 100644
---- a/src/Kernel/xnu/osfmk/conf/files.x86_64
-+++ b/src/Kernel/xnu/osfmk/conf/files.x86_64
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
 @@ -78,6 +78,7 @@ osfmk/i386/AT386/model_dep.c	standard
  
  osfmk/i386/lapic.c		standard
@@ -406,10 +426,10 @@ index d6ca6f41..6b700cfb 100644
  osfmk/i386/mp.c			standard
  osfmk/i386/mp_native.c		standard
  
-diff --git a/src/Kernel/xnu/osfmk/console/serial_console.c b/src/Kernel/xnu/osfmk/console/serial_console.c
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 index 874e6d23..5f9a4fc1 100644
---- a/src/Kernel/xnu/osfmk/console/serial_console.c
-+++ b/src/Kernel/xnu/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
 @@ -45,6 +45,7 @@
  #include <kern/thread.h>
  #include <kern/cpu_data.h>
@@ -440,10 +460,10 @@ index 874e6d23..5f9a4fc1 100644
  	if (disableConsoleOutput) {
  		return;
  	}
-diff --git a/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c b/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
+diff --git a/osfmk/i386/AT386/model_dep.c b/osfmk/i386/AT386/model_dep.c
 index 2addc8d2..7b2fbf39 100644
---- a/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
-+++ b/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
+--- a/osfmk/i386/AT386/model_dep.c
++++ b/osfmk/i386/AT386/model_dep.c
 @@ -70,6 +70,7 @@
  #define __APPLE_API_PRIVATE 1
  #define __APPLE_API_UNSTABLE 1
@@ -463,10 +483,10 @@ index 2addc8d2..7b2fbf39 100644
  	if (reboot) {
  		printf("MACH Reboot\n");
  		PEHaltRestart( kPERestartCPU );
-diff --git a/src/Kernel/xnu/osfmk/i386/fpu.c b/src/Kernel/xnu/osfmk/i386/fpu.c
+diff --git a/osfmk/i386/fpu.c b/osfmk/i386/fpu.c
 index c853c85d..6b1dad5c 100644
---- a/src/Kernel/xnu/osfmk/i386/fpu.c
-+++ b/src/Kernel/xnu/osfmk/i386/fpu.c
+--- a/osfmk/i386/fpu.c
++++ b/osfmk/i386/fpu.c
 @@ -555,7 +555,7 @@ init_fpu(void)
  	/*
  	 * Trap wait instructions.  Turn off FPU for now.
@@ -476,10 +496,10 @@ index c853c85d..6b1dad5c 100644
  }
  
  /*
-diff --git a/src/Kernel/xnu/osfmk/i386/i386_init.c b/src/Kernel/xnu/osfmk/i386/i386_init.c
+diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
 index 3c933bd3..b751a351 100644
---- a/src/Kernel/xnu/osfmk/i386/i386_init.c
-+++ b/src/Kernel/xnu/osfmk/i386/i386_init.c
+--- a/osfmk/i386/i386_init.c
++++ b/osfmk/i386/i386_init.c
 @@ -66,6 +66,7 @@
  #include <kern/spl.h>
  #include <kern/assert.h>
@@ -579,10 +599,10 @@ index 3c933bd3..b751a351 100644
  	pd_band(28);
  
  	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus))) {
-diff --git a/src/Kernel/xnu/osfmk/i386/lapic_native.c b/src/Kernel/xnu/osfmk/i386/lapic_native.c
+diff --git a/osfmk/i386/lapic_native.c b/osfmk/i386/lapic_native.c
 index 0be8ada4..6e1e01f7 100644
---- a/src/Kernel/xnu/osfmk/i386/lapic_native.c
-+++ b/src/Kernel/xnu/osfmk/i386/lapic_native.c
+--- a/osfmk/i386/lapic_native.c
++++ b/osfmk/i386/lapic_native.c
 @@ -38,6 +38,7 @@
  #include <kern/assert.h>
  #include <kern/machine.h>
@@ -723,10 +743,218 @@ index 0be8ada4..6e1e01f7 100644
  	for (i = 0; i < 8; i += 1) {
  		if ((LAPIC_READ_OFFSET(IRR_BASE, i) != 0) ||
  		    (LAPIC_READ_OFFSET(ISR_BASE, i) != 0)) {
-diff --git a/src/Kernel/xnu/osfmk/i386/machine_routines.c b/src/Kernel/xnu/osfmk/i386/machine_routines.c
+diff --git a/osfmk/i386/linux64_x86.c b/osfmk/i386/linux64_x86.c
+new file mode 100644
+index 00000000..0d184ca3
+--- /dev/null
++++ b/osfmk/i386/linux64_x86.c
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: APSL-2.0
++/*
++ * Copyright (c) 2026 xnulinux contributors. All rights reserved.
++ *
++ * LINUX64 machine-layer state and helpers for hosted XNU x86_64.
++ */
++#include <stdint.h>
++#include <stdbool.h>
++#include <mach/kern_return.h>
++#include <mach/vm_prot.h>
++#include <mach/vm_types.h>
++#include <kern/thread.h>
++#include <vm/vm_map.h>
++#include <vm/vm_fault.h>
++#include <i386/thread.h>
++#include <linux64/linux64.h>
++#include <linux64/linux64_abi.h>
++
++unsigned long linux64_hook = 0;
++unsigned long linux64_slide = 0;
++unsigned int linux64_el0 = 0;
++unsigned int linux64_el0_caps = 0;
++unsigned int linux64_abi_version = LINUX64_ABI_VERSION;
++unsigned int linux64_host_abi_version = 0;
++unsigned int linux64_vint[LINUX64_CPU_SLOTS];
++unsigned int linux64_ipi_pending[LINUX64_CPU_SLOTS];
++unsigned long linux64_dbg[LINUX64_NCOUNTERS];
++
++void
++linux64_x86_gs_write(unsigned long gs)
++{
++	uint32_t lo = (uint32_t)gs;
++	uint32_t hi = (uint32_t)(gs >> 32);
++	__asm__ volatile("wrmsr" : : "c"(0xc0000101U), "a"(lo), "d"(hi));
++}
++
++void
++linux64_x86_cr3_write(unsigned long cr3)
++{
++	__asm__ volatile("movq %0, %%cr3" : : "r"(cr3) : "memory");
++}
++
++void
++linux64_ipi_take(void)
++{
++	unsigned slot = linux64_cpu_slot();
++	(void)__atomic_exchange_n(&linux64_ipi_pending[slot], 0U, __ATOMIC_ACQ_REL);
++}
++
++void
++linux64_cpu_signal(unsigned int cpu)
++{
++	if (linux64_hook != 0) {
++		linux64_call2(LINUX64_CALL_IPI, (unsigned long)cpu, 0);
++	}
++}
++
++void
++linux64_spin_relax(void)
++{
++	__asm__ volatile("pause" : : : "memory");
++}
++
++void
++linux64_assert_report(const char *file, int line, const char *expr)
++{
++	if (linux64_hook != 0) {
++		struct linux64_assert_info info;
++		info.file = file;
++		info.line = (unsigned int)line;
++		info.expr = expr;
++		linux64_call(LINUX64_CALL_ASSERT, &info);
++	}
++}
++
++void
++linux64_dump_threads(void)
++{
++}
++
++kern_return_t linux64_kernel_fault(uint64_t cr2, uint64_t err);
++kern_return_t
++linux64_kernel_fault(uint64_t cr2, uint64_t err)
++{
++	vm_prot_t fault_type = VM_PROT_READ;
++
++	if (err & 0x2) { /* PF_WR */
++		fault_type = VM_PROT_READ | VM_PROT_WRITE;
++	} else if (err & 0x10) { /* PF_ID */
++		fault_type = VM_PROT_READ | VM_PROT_EXECUTE;
++	}
++	if (kernel_map == VM_MAP_NULL) {
++		return KERN_FAILURE;
++	}
++	vm_map_t map = kernel_map;
++	if (!VM_KERNEL_ADDRESS(cr2)) {
++		thread_t thread = current_thread();
++		if (thread == THREAD_NULL || thread->map == VM_MAP_NULL || thread->map == kernel_map) {
++			return KERN_FAILURE;
++		}
++		map = thread->map;
++	}
++	return vm_fault(map, cr2, fault_type, FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
++}
++
++extern void unix_syscall64(x86_saved_state_t *state);
++extern void mach_call_munger64(x86_saved_state_t *state);
++
++struct linux64_user_loop {
++	x86_saved_state_t *state;
++	void *jb[5];
++	int active;
++};
++static struct linux64_user_loop user_loops[32];
++
++void linux64_x86_return_to_user(x86_saved_state_t *state);
++void
++linux64_x86_return_to_user(x86_saved_state_t *state)
++{
++	x86_saved_state64_t *r = saved_state64(state);
++	struct linux64_x86_user_frame uf;
++	struct linux64_user_loop *lp = NULL;
++
++	/*
++	 * unix_syscall64 / mach_call_munger64 end with thread_exception_return() -> return_to_user().
++	 * Unwind back to the active loop for this saved-state rather than recursing on kernel_stack.
++	 */
++	for (int i = 0; i < 32; i++) {
++		if (user_loops[i].active && user_loops[i].state == state) {
++			__builtin_longjmp(user_loops[i].jb, 1);
++		}
++	}
++	for (int i = 0; i < 32; i++) {
++		if (!user_loops[i].active) {
++			lp = &user_loops[i];
++			lp->state = state;
++			lp->active = 1;
++			break;
++		}
++	}
++	if (lp) {
++		(void)__builtin_setjmp(lp->jb);
++	}
++
++	for (;;) {
++		uf.rax = r->rax; uf.rbx = r->rbx; uf.rcx = r->rcx; uf.rdx = r->rdx;
++		uf.rsi = r->rsi; uf.rdi = r->rdi; uf.rbp = r->rbp; uf.rsp = r->isf.rsp;
++		uf.r8 = r->r8; uf.r9 = r->r9; uf.r10 = r->r10; uf.r11 = r->r11;
++		uf.r12 = r->r12; uf.r13 = r->r13; uf.r14 = r->r14; uf.r15 = r->r15;
++		uf.rip = r->isf.rip;
++		uf.rflags = (r->isf.rflags & ~0x3200ULL) | 0x2ULL;
++		uf.exit_reason = 0;
++		uf.vec = 0;
++		uf.err = 0;
++		uf.cr2 = 0;
++
++		if (linux64_call(LINUX64_CALL_RUN_USER, &uf) != 0) {
++			if (lp) {
++				lp->active = 0;
++			}
++			return;
++		}
++
++		r->rax = uf.rax; r->rbx = uf.rbx; r->rcx = uf.rcx; r->rdx = uf.rdx;
++		r->rsi = uf.rsi; r->rdi = uf.rdi; r->rbp = uf.rbp; r->isf.rsp = uf.rsp;
++		r->r8 = uf.r8; r->r9 = uf.r9; r->r10 = uf.r10; r->r11 = uf.r11;
++		r->r12 = uf.r12; r->r13 = uf.r13; r->r14 = uf.r14; r->r15 = uf.r15;
++		r->isf.rip = uf.rip;
++		r->isf.rflags = (uf.rflags & ~0x3000ULL) | 0x2ULL;
++		r->isf.cs = USER64_CS;
++		r->isf.ss = USER_DS;
++
++		if (uf.exit_reason == 1) {
++			uint32_t cls = (uint32_t)((uf.rax >> 24) & 0xffU);
++			if (cls == 2) {
++				unix_syscall64(state);
++			} else if (cls == 1) {
++				mach_call_munger64(state);
++			} else {
++				r->rax = (uint64_t)-1;
++			}
++		} else if (uf.exit_reason == 2 && uf.vec == 14) {
++			vm_prot_t ft = VM_PROT_READ;
++			if (uf.err & 0x2) {
++				ft |= VM_PROT_WRITE;
++			}
++			if (uf.err & 0x10) {
++				ft |= VM_PROT_EXECUTE;
++			}
++			kern_return_t kr = vm_fault(current_thread()->map, uf.cr2, ft,
++			    FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
++			if (kr != KERN_SUCCESS) {
++				panic("linux64 user #PF failed cr2=0x%llx rip=0x%llx err=0x%llx kr=%d",
++				    (unsigned long long)uf.cr2, (unsigned long long)uf.rip,
++				    (unsigned long long)uf.err, kr);
++			}
++		} else {
++			panic("linux64 user exit reason=%u vec=%u rip=0x%llx cr2=0x%llx",
++			    uf.exit_reason, uf.vec, (unsigned long long)uf.rip, (unsigned long long)uf.cr2);
++		}
++	}
++}
+diff --git a/osfmk/i386/machine_routines.c b/osfmk/i386/machine_routines.c
 index d7e433d3..d292c393 100644
---- a/src/Kernel/xnu/osfmk/i386/machine_routines.c
-+++ b/src/Kernel/xnu/osfmk/i386/machine_routines.c
+--- a/osfmk/i386/machine_routines.c
++++ b/osfmk/i386/machine_routines.c
 @@ -32,6 +32,7 @@
  #include <mach/processor.h>
  #include <kern/processor.h>
@@ -788,10 +1016,10 @@ index d7e433d3..d292c393 100644
  	/*
  	 * Avoid loading the LDT
  	 * if we're setting the KERNEL LDT and it's already set.
-diff --git a/src/Kernel/xnu/osfmk/i386/mp_desc.c b/src/Kernel/xnu/osfmk/i386/mp_desc.c
+diff --git a/osfmk/i386/mp_desc.c b/osfmk/i386/mp_desc.c
 index 1de61b08..e6ad7b89 100644
---- a/src/Kernel/xnu/osfmk/i386/mp_desc.c
-+++ b/src/Kernel/xnu/osfmk/i386/mp_desc.c
+--- a/osfmk/i386/mp_desc.c
++++ b/osfmk/i386/mp_desc.c
 @@ -62,6 +62,7 @@
  #include <kern/percpu.h>
  #include <kern/monotonic.h>
@@ -842,10 +1070,10 @@ index 1de61b08..e6ad7b89 100644
  	(void) ml_set_interrupts_enabled(istate);
  
  	kprintf("Reallocated master cpu data: %p,"
-diff --git a/src/Kernel/xnu/osfmk/i386/pmCPU.c b/src/Kernel/xnu/osfmk/i386/pmCPU.c
+diff --git a/osfmk/i386/pmCPU.c b/osfmk/i386/pmCPU.c
 index bb1900a4..ebcb7b08 100644
---- a/src/Kernel/xnu/osfmk/i386/pmCPU.c
-+++ b/src/Kernel/xnu/osfmk/i386/pmCPU.c
+--- a/osfmk/i386/pmCPU.c
++++ b/osfmk/i386/pmCPU.c
 @@ -38,6 +38,7 @@
  #include <i386/proc_reg.h>
  #include <i386/pmap.h>
@@ -877,10 +1105,10 @@ index bb1900a4..ebcb7b08 100644
  	ctime = mach_absolute_time();
  	esdeadline = my_cpu->rtclock_timer.queue.earliest_soft_deadline;
  	ehdeadline = my_cpu->rtclock_timer.deadline;
-diff --git a/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c b/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
+diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
 index a28deda3..792fc5c9 100644
---- a/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
-+++ b/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
+--- a/osfmk/i386/pmap_x86_common.c
++++ b/osfmk/i386/pmap_x86_common.c
 @@ -27,6 +27,7 @@
   */
  
@@ -977,10 +1205,10 @@ index a28deda3..792fc5c9 100644
  	if (doflush) {
  		pmap_tlbi_range(0, ~0ULL, true, 0);
  		PMAP_UPDATE_TLBS(kernel_pmap, base, base + end_addr - start_addr);
-diff --git a/src/Kernel/xnu/osfmk/i386/proc_reg.h b/src/Kernel/xnu/osfmk/i386/proc_reg.h
+diff --git a/osfmk/i386/proc_reg.h b/osfmk/i386/proc_reg.h
 index c225b1e8..69595c24 100644
---- a/src/Kernel/xnu/osfmk/i386/proc_reg.h
-+++ b/src/Kernel/xnu/osfmk/i386/proc_reg.h
+--- a/osfmk/i386/proc_reg.h
++++ b/osfmk/i386/proc_reg.h
 @@ -208,7 +208,9 @@
  
  __BEGIN_DECLS
@@ -1016,10 +1244,10 @@ index c225b1e8..69595c24 100644
  	__asm__ volatile ("mov %0, %%cr3" : : "r" (base | pcid | ( (preserve) << 63) ));
  }
  
-diff --git a/src/Kernel/xnu/osfmk/i386/trap.h b/src/Kernel/xnu/osfmk/i386/trap.h
+diff --git a/osfmk/i386/trap.h b/osfmk/i386/trap.h
 index 1a6a68e0..b7e295d8 100644
---- a/src/Kernel/xnu/osfmk/i386/trap.h
-+++ b/src/Kernel/xnu/osfmk/i386/trap.h
+--- a/osfmk/i386/trap.h
++++ b/osfmk/i386/trap.h
 @@ -119,7 +119,7 @@
  #define ML_TRAP_REGISTER_3      "r11"
  
@@ -1042,10 +1270,10 @@ index 1a6a68e0..b7e295d8 100644
  }
  
  /* For use by clang option -ftrap-function only */
-diff --git a/src/Kernel/xnu/osfmk/kern/debug.c b/src/Kernel/xnu/osfmk/kern/debug.c
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
 index f57d075b..0a8d5719 100644
---- a/src/Kernel/xnu/osfmk/kern/debug.c
-+++ b/src/Kernel/xnu/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
 @@ -55,6 +55,7 @@
   */
  
@@ -1071,10 +1299,10 @@ index f57d075b..0a8d5719 100644
  #if (defined(__arm64__) || defined(__riscv)) && (DEVELOPMENT || DEBUG)
  	if (!PE_arm_debug_and_trace_initialized()) {
  		/*
-diff --git a/src/Kernel/xnu/osfmk/prng/prng_random.c b/src/Kernel/xnu/osfmk/prng/prng_random.c
+diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
 index 504b3fa7..963a1699 100644
---- a/src/Kernel/xnu/osfmk/prng/prng_random.c
-+++ b/src/Kernel/xnu/osfmk/prng/prng_random.c
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
 @@ -27,6 +27,7 @@
   */
  
@@ -1094,10 +1322,10 @@ index 504b3fa7..963a1699 100644
  	prng_funcs.refresh(prng_ctx);
  	read_random_generate(buffer, numbytes);
  }
-diff --git a/src/Kernel/xnu/osfmk/x86_64/idt64.s b/src/Kernel/xnu/osfmk/x86_64/idt64.s
+diff --git a/osfmk/x86_64/idt64.s b/osfmk/x86_64/idt64.s
 index f96a481e..9051e376 100644
---- a/src/Kernel/xnu/osfmk/x86_64/idt64.s
-+++ b/src/Kernel/xnu/osfmk/x86_64/idt64.s
+--- a/osfmk/x86_64/idt64.s
++++ b/osfmk/x86_64/idt64.s
 @@ -1401,6 +1401,11 @@ L_dr7_island:
   * Control is passed here to return to user.
   */ 
@@ -1110,10 +1338,10 @@ index f96a481e..9051e376 100644
  	TIME_TRAP_UEXIT
  
  Entry(ret_to_user)
-diff --git a/src/Kernel/xnu/pexpert/gen/kcformat.c b/src/Kernel/xnu/pexpert/gen/kcformat.c
+diff --git a/pexpert/gen/kcformat.c b/pexpert/gen/kcformat.c
 index a8100f09..ef8f7300 100644
---- a/src/Kernel/xnu/pexpert/gen/kcformat.c
-+++ b/src/Kernel/xnu/pexpert/gen/kcformat.c
+--- a/pexpert/gen/kcformat.c
++++ b/pexpert/gen/kcformat.c
 @@ -30,6 +30,7 @@
   */
  
@@ -1131,10 +1359,10 @@ index a8100f09..ef8f7300 100644
  #endif
  		}
  	}
-diff --git a/src/Kernel/xnu/pexpert/i386/pe_kprintf.c b/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
+diff --git a/pexpert/i386/pe_kprintf.c b/pexpert/i386/pe_kprintf.c
 index 09b59125..e02430ab 100644
---- a/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
-+++ b/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
+--- a/pexpert/i386/pe_kprintf.c
++++ b/pexpert/i386/pe_kprintf.c
 @@ -39,6 +39,15 @@
  #include <machine/pal_routines.h>
  #include <i386/proc_reg.h>
@@ -1169,10 +1397,10 @@ index 09b59125..e02430ab 100644
  	if (!disable_serial_output) {
  		boolean_t early = FALSE;
  		uint64_t gsbase = rdmsr64(MSR_IA32_GS_BASE);
-diff --git a/src/Kernel/xnu/pexpert/i386/pe_serial.c b/src/Kernel/xnu/pexpert/i386/pe_serial.c
+diff --git a/pexpert/i386/pe_serial.c b/pexpert/i386/pe_serial.c
 index 8b14b26f..f8f04e7e 100644
---- a/src/Kernel/xnu/pexpert/i386/pe_serial.c
-+++ b/src/Kernel/xnu/pexpert/i386/pe_serial.c
+--- a/pexpert/i386/pe_serial.c
++++ b/pexpert/i386/pe_serial.c
 @@ -34,6 +34,7 @@
  #include <machine/machine_routines.h>
  #include <pexpert/protos.h>
@@ -1203,19 +1431,3 @@ index 8b14b26f..f8f04e7e 100644
  	if (dbc_enabled) {
  		pd_dbc_putc(c);
  	}
-diff --git a/tools/mig/mig.sh b/tools/mig/mig.sh
-index c0bb6bb6..5320584b 100755
---- a/tools/mig/mig.sh
-+++ b/tools/mig/mig.sh
-@@ -77,9 +77,9 @@ if [ -n "${SDKROOT}" ]; then
- fi
- 
- if [ "$UNAME_S" = "Linux" ]; then
--	xcrunPath="/usr/local/osxcross/bin/xcrun"
-+	xcrunPath="/home/kuro/xnulinux/build/toolchain/wrappers/xcrun"
- else
--	xcrunPath="/usr/bin/xcrun"
-+	xcrunPath="/home/kuro/xnulinux/build/toolchain/wrappers/xcrun"
- fi
- 
- if [ -z "${MIGCC}" ]; then

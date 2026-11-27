@@ -23,6 +23,10 @@ static int idle_max = 0;
 module_param(idle_max, int, 0444);
 static char *disk = "";
 module_param(disk, charp, 0444);
+static char *fb_dump = "";
+module_param(fb_dump, charp, 0444);
+static char *input_in = "";
+module_param(input_in, charp, 0444);
 
 struct xnu_world xnu_W;
 struct xnu_world *xnu_worlds[LINUX64_CPU_SLOTS];
@@ -31,6 +35,9 @@ volatile int xnu_in_xnu;
 static void *blob;
 static void *dk_file;
 static fki_u64 dk_size;
+static void *fb_file;
+static void *in_file;
+static fki_u64 in_off;
 
 void xnu_logs(const char *s) { fki_log(s, x_strlen(s)); }
 
@@ -183,11 +190,57 @@ long xnu_hook(unsigned long stage, unsigned long a1, unsigned long a2)
 	}
 	if (stage == LINUX64_CALL_INPUT_READ) {
 		struct linux64_buf_req *q = (struct linux64_buf_req *)a1;
+		static int in_logged;
+		if (!q)
+			return 0;
+		q->result = 0;
+		if (in_file && q->len >= 8) {
+			long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off);
+			if (n > 0) {
+				n &= ~7L;
+				in_off += (fki_u64)n;
+				q->result = n;
+				if (!in_logged) {
+					in_logged = 1;
+					xnu_logkv("xnu: input_in delivered bytes", (u64_t)n);
+				}
+			}
+		}
+		return 0;
+	}
+	if (stage == LINUX64_CALL_NET_SEND || stage == LINUX64_CALL_NET_RECV) {
+		struct linux64_buf_req *q = (struct linux64_buf_req *)a1;
+		if (q) {
+			q->result = (stage == LINUX64_CALL_NET_SEND)
+				? fki_net_send(q->buf, (unsigned long)q->len)
+				: fki_net_recv(q->buf, (unsigned long)q->len);
+		}
+		return 0;
+	}
+	if (stage == LINUX64_CALL_HOSTCALL) {
+		struct linux64_hostcall_req *q = (struct linux64_hostcall_req *)a1;
 		if (q)
-			q->result = 0;
+			q->result = fki_hostcall(q->req, (unsigned long)q->len, q->reply, (unsigned long)q->max);
 		return 0;
 	}
 	if (stage == LINUX64_CALL_HALT) {
+		if (xnu_fb_va && xnu_fb_size >= 1280ULL * 800ULL * 4ULL) {
+			const u32_t *px = (const u32_t *)xnu_fb_va;
+			u64_t nonzero = 0;
+			for (u64_t i = 0; i < 1280ULL * 800ULL; i++) {
+				if (px[i])
+					nonzero++;
+			}
+			xnu_logkv("xnu: fb_smoke px0", px[0]);
+			xnu_logkv("xnu: fb_smoke px1", px[320]);
+			xnu_logkv("xnu: fb_smoke px2", px[640]);
+			xnu_logkv("xnu: fb_smoke px3", px[960]);
+			xnu_logkv("xnu: fb_smoke nonzero", nonzero);
+			if (fb_file) {
+				long wr = fki_file_rw(fb_file, 1, xnu_fb_va, (unsigned long)xnu_fb_size, 0);
+				xnu_logkv("xnu: fb_dump written", (u64_t)wr);
+			}
+		}
 		xnu_logs(a1 ? "xnu: hosted system requested restart" : "xnu: hosted system halted");
 		return 1;
 	}
@@ -262,6 +315,15 @@ static void xnu_cleanup(void)
 		dk_file = 0;
 		dk_size = 0;
 	}
+	if (fb_file) {
+		fki_file_close(fb_file);
+		fb_file = 0;
+	}
+	if (in_file) {
+		fki_file_close(in_file);
+		in_file = 0;
+		in_off = 0;
+	}
 	if (blob) {
 		fki_blob_put(blob);
 		blob = 0;
@@ -303,6 +365,17 @@ static int __init xnu_init(void)
 			goto fail;
 		}
 		xnu_logkv("xnu: disk size", dk_size);
+	}
+	if (fb_dump && fb_dump[0]) {
+		fb_file = fki_file_open(fb_dump, 1, 0);
+		if (!fb_file)
+			xnu_logs("xnu: cannot open fb_dump");
+	}
+	if (input_in && input_in[0]) {
+		in_file = fki_file_open(input_in, 0, 0);
+		in_off = 0;
+		if (!in_file)
+			xnu_logs("xnu: cannot open input_in");
 	}
 	if (mode == 1) {
 		err = run_m1();

@@ -84,6 +84,9 @@ struct i386_boot_args {
 
 _Static_assert(sizeof(struct i386_boot_args) == 4096, "i386_boot_args must be 4096 bytes");
 
+unsigned char *xnu_fb_va;
+u64_t xnu_fb_size;
+
 static struct fki_region kern_pd, physmap_pd, physmap_pdpt, xnu_pml4;
 static unsigned long long *kern_pdpt;
 static int kern_pdpt_owned;
@@ -496,11 +499,32 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 		return -22;
 	}
 
+	u64_t off_fb = (off_dt + adt_size(&a) + 0xfffULL) & ~0xfffULL;
+	u64_t fb_bytes = 1280ULL * 800ULL * 4ULL;
+	if (off_fb + fb_bytes <= boot_map) {
+		xnu_fb_va = base + off_fb;
+		xnu_fb_size = fb_bytes;
+		for (u64_t i = 0; i < fb_bytes; i += 8)
+			*(u64_t *)(xnu_fb_va + i) = 0;
+		ba->Video.v_baseAddr = off_fb;
+		ba->Video.v_display = 1;
+		ba->Video.v_rowBytes = 1280U * 4U;
+		ba->Video.v_width = 1280U;
+		ba->Video.v_height = 800U;
+		ba->Video.v_depth = 32U;
+		ba->VideoV1.v_baseAddr = (u32_t)off_fb;
+		ba->VideoV1.v_display = 1;
+		ba->VideoV1.v_rowBytes = 1280U * 4U;
+		ba->VideoV1.v_width = 1280U;
+		ba->VideoV1.v_height = 800U;
+		ba->VideoV1.v_depth = 32U;
+	}
+
 	ba->Revision = (xnu_img.filetype == MH_FILESET) ? 1 : 0;
 	ba->Version = 2;
 	ba->efiMode = 64;
 	ba->kaddr = (u32_t)image_off;
-	ba->ksize = (u32_t)((off_dt + adt_size(&a) + 0xfffULL) & ~0xfffULL) - (u32_t)image_off;
+	ba->ksize = (u32_t)((off_fb + fb_bytes + 0xfffULL) & ~0xfffULL) - (u32_t)image_off;
 	if (xnu_img.filetype == MH_FILESET)
 		ba->KC_hdrs_vaddr = image_off;
 	ba->MemoryMap = (u32_t)off_mm;

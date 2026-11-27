@@ -9,6 +9,8 @@
 #define XNU_X86_VA_HI		0xffffffff80000000ULL	/* Linux kernel text starts here */
 
 extern struct xnu_image xnu_img;
+extern unsigned char *xnu_fb_va;
+extern u64_t xnu_fb_size;
 extern volatile int xnu_in_xnu;
 extern unsigned long (*xnu_kfault_recover)(unsigned long pc, unsigned long far, unsigned long esr);
 extern int (*xnu_kfault)(unsigned long far, unsigned long err);

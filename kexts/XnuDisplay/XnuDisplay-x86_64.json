@@ -18,7 +18,7 @@
       "CFBundleIdentifier": "org.xnulinux.driver.XnuDisplay",
       "IOClass": "XnuDisplay",
       "IOProviderClass": "IOResources",
-      "IOResourceMatch": "IOKit",
+      "IOResourceMatch": "IOBSD",
       "IOMatchCategory": "XnuDisplay",
       "IOProbeScore": 1000
     }
