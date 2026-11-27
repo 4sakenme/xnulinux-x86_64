@@ -86,11 +86,19 @@ int macho_load(struct xnu_image *img, const void *file, unsigned long size, unsi
 				return -ENOEXEC;
 			img->symtab = (const void *)l;
 		} else if (l->cmd == LC_UNIXTHREAD) {
+#ifdef __aarch64__
 			/* flavor, count, then arm_thread_state64: x[29], fp, lr, sp, pc */
 			if (l->cmdsize < sizeof(struct lc) + (2 + 2 * 32) * sizeof(u32_t) + sizeof(u64_t))
 				return -ENOEXEC;
 			const u32_t *t = (const void *)(l + 1);
 			img->entry = *(const u64_t *)(t + 2 + 2 * 32);
+#elif defined(__x86_64__)
+			/* flavor (x86_THREAD_STATE64=4), count (42), then x86_thread_state64_t: 16 GPRs + rip */
+			if (l->cmdsize < sizeof(struct lc) + 2 * sizeof(u32_t) + 17 * sizeof(u64_t))
+				return -ENOEXEC;
+			const u64_t *t = (const void *)((const char *)(l + 1) + 2 * sizeof(u32_t));
+			img->entry = t[16];
+#endif
 		}
 	}
 	if (img->vmhigh <= img->vmlow)
@@ -162,6 +170,7 @@ int macho_copy(struct xnu_image *img, void *dst)
 	return 0;
 }
 
+#ifdef __aarch64__
 static inline u64_t sign(u64_t v, unsigned key, u64_t disc)
 {
 	switch (key) {
@@ -211,6 +220,7 @@ int macho_rebase(struct xnu_image *img)
 	}
 	return (int)n;
 }
+#endif
 
 int macho_va_to_loaded(const struct xnu_image *img, u64_t unslid, u64_t len, u64_t *out_va)
 {
@@ -248,6 +258,34 @@ u64_t macho_sym(struct xnu_image *img, const char *name)
 		}
 	}
 	return 0;
+}
+
+const char *macho_addr_to_sym(const struct xnu_image *img, u64_t runtime_va, u64_t *off_out)
+{
+	const struct symtab_lc *st = img ? img->symtab : 0;
+	const struct nlist64 *nl;
+	const char *strs;
+	u64_t best_va = 0;
+	const char *best_name = 0;
+
+	if (!st || runtime_va < img->vmlow + img->slide)
+		return 0;
+	nl = (const void *)(img->file + st->symoff);
+	strs = (const char *)img->file + st->stroff;
+	for (u32_t i = 0; i < st->nsyms; i++) {
+		u64_t sva;
+		if ((nl[i].n_type & 0x0e) != 0x0e || nl[i].n_strx >= st->strsize)
+			continue;
+		if (!macho_va_to_loaded(img, nl[i].n_value, 1, &sva))
+			continue;
+		if (sva <= runtime_va && sva >= best_va) {
+			best_va = sva;
+			best_name = strs + nl[i].n_strx;
+		}
+	}
+	if (best_name && off_out)
+		*off_out = runtime_va - best_va;
+	return best_name;
 }
 
 /* As iBoot does for a static kernelcache: slide the load commands of the in-memory Mach-O header. */

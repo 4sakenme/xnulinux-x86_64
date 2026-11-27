@@ -1,0 +1,1221 @@
+diff --git a/src/Kernel/xnu/Makefile b/src/Kernel/xnu/Makefile
+index 2ff5b367..ca69d541 100644
+--- a/src/Kernel/xnu/Makefile
++++ b/src/Kernel/xnu/Makefile
+@@ -2,11 +2,11 @@
+ # Copyright (C) 1999-2020 Apple Inc. All rights reserved.
+ #
+ ifndef VERSDIR
+-export VERSDIR := $(shell /bin/pwd)
++export VERSDIR := $(shell pwd)
+ endif
+ 
+ ifndef SRCROOT
+-export SRCROOT := $(shell /bin/pwd)
++export SRCROOT := $(shell pwd)
+ endif
+ ifndef OBJROOT
+ export OBJROOT = $(SRCROOT)/BUILD/obj
+diff --git a/src/Kernel/xnu/SETUP/config/doconf b/src/Kernel/xnu/SETUP/config/doconf
+index 296699b3..3184bce8 100755
+--- a/src/Kernel/xnu/SETUP/config/doconf
++++ b/src/Kernel/xnu/SETUP/config/doconf
+@@ -1,4 +1,4 @@
+-#!/bin/csh -f
++#!/home/kuro/xnulinux/build/toolchain/bin/tcsh -f
+ set path = ($path .)
+ ######################################################################
+ # HISTORY
+diff --git a/src/Kernel/xnu/bsd/conf/files b/src/Kernel/xnu/bsd/conf/files
+index 89d17309..4930e2d8 100644
+--- a/src/Kernel/xnu/bsd/conf/files
++++ b/src/Kernel/xnu/bsd/conf/files
+@@ -177,6 +177,7 @@ bsd/net/ether_if_module.c		optional ether bound-checks
+ bsd/net/ether_inet_pr_module.c		optional ether inet bound-checks
+ bsd/net/ether_inet6_pr_module.c		optional ether inet bound-checks
+ bsd/net/if_loop.c			optional loop bound-checks
++bsd/kern/linux64_host.c		standard
+ bsd/net/if_mib.c			optional networking bound-checks
+ bsd/net/if_vlan.c			optional vlan bound-checks
+ bsd/net/if_fake.c			optional if_fake bound-checks
+diff --git a/src/Kernel/xnu/cmake/MakeInc.cmd.in b/src/Kernel/xnu/cmake/MakeInc.cmd.in
+index cd985e7f..f69c873e 100644
+--- a/src/Kernel/xnu/cmake/MakeInc.cmd.in
++++ b/src/Kernel/xnu/cmake/MakeInc.cmd.in
+@@ -109,18 +109,18 @@ ifeq ($(VERBOSE),YES)
+ 	_vstdout =
+ 	_vstderr =
+ 	ifeq ($(XNU_TOOLCHAIN),xcode)
+-		XCRUN = /usr/bin/xcrun -verbose
++		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun -verbose
+ 	else
+-		XCRUN = /usr/local/osxcross/bin/xcrun -verbose
++		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun -verbose
+ 	endif
+ else
+ 	_v = @
+ 	_vstdout = > /dev/null
+ 	_vstderr = 2&> /dev/null
+ 	ifeq ($(XNU_TOOLCHAIN),xcode)
+-		XCRUN = /usr/bin/xcrun
++		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun
+ 	else
+-		XCRUN = /usr/local/osxcross/bin/xcrun
++		XCRUN = /home/kuro/xnulinux/build/toolchain/wrappers/xcrun
+ 	endif
+ endif
+ 
+@@ -342,25 +342,25 @@ REPLACECONTENTS = $(OBJROOT)/SETUP/replacecontents/replacecontents
+ JSONCOMPILATIONDB = $(OBJROOT)/SETUP/json_compilation_db/json_compilation_db
+ 
+ # Standard BSD tools
+-RM = /bin/rm -f
+-RMDIR = /bin/rmdir
+-CP = /bin/cp
+-MV = /bin/mv
+-LN = /bin/ln -fs
+-CAT = /bin/cat
+-MKDIR = /bin/mkdir -p
+-CHMOD = /bin/chmod
+-FIND = /usr/bin/find
+-XARGS = /usr/bin/xargs
+-PAX = /bin/pax
+-BASENAME = /usr/bin/basename
+-DIRNAME = /usr/bin/dirname
+-TR = /usr/bin/tr
+-TOUCH = /usr/bin/touch
+-SLEEP = /bin/sleep
+-AWK = /usr/bin/awk
+-SED = /usr/bin/sed
+-PLUTIL = /usr/bin/plutil
++RM = rm -f
++RMDIR = rmdir
++CP = cp
++MV = mv
++LN = ln -fs
++CAT = cat
++MKDIR = mkdir -p
++CHMOD = chmod
++FIND = find
++XARGS = xargs
++PAX = pax
++BASENAME = basename
++DIRNAME = dirname
++TR = tr
++TOUCH = touch
++SLEEP = sleep
++AWK = awk
++SED = sed
++PLUTIL = plutil
+ 
+ #
+ # Command to generate host binaries. Intentionally not
+diff --git a/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in b/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
+index 0c9be10e..c9c01c0a 100755
+--- a/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
++++ b/src/Kernel/xnu/cmake/make_symbol_aliasing.sh.in
+@@ -1,4 +1,4 @@
+-#! /bin/bash -
++!/usr/bin/env bash
+ #
+ # Copyright (c) 2010 Apple Inc. All rights reserved.
+ #
+diff --git a/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp b/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
+index 97c546c1..acf84b2b 100644
+--- a/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
++++ b/src/Kernel/xnu/iokit/Kernel/IOPlatformExpert.cpp
+@@ -2360,11 +2360,26 @@ public:
+ OSDefineMetaClassAndStructors(IOPanicPlatform, IOPlatformExpert);
+ 
+ 
++extern "C" unsigned long linux64_hook;
++
+ bool
+ IOPanicPlatform::start(IOService * provider)
+ {
+ 	const char * platform_name = "(unknown platform name)";
+ 
++	if (linux64_hook) {
++		/* xnulinux: no platform kext in the hosted boot; act as a generic platform. */
++		IOLog("linux64: no platform driver for \"%s\", using generic IOPlatformExpert\n",
++		    platform_name);
++		if (!IOPlatformExpert::start(provider)) {
++			return false;
++		}
++		publishResource("IORTC");
++		publishResource("IONVRAM");
++		registerService();
++		return true;
++	}
++
+ 	if (provider) {
+ 		platform_name = provider->getName();
+ 	}
+diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c b/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
+index 20ff4f1c..f918c1ff 100644
+--- a/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
++++ b/src/Kernel/xnu/libkern/crypto/corecrypto_aes.c
+@@ -31,10 +31,14 @@
+ #include <corecrypto/ccmode.h>
+ #include <corecrypto/ccaes.h>
+ #include <kern/debug.h>
++#include <linux64/linux64.h>
+ 
+ aes_rval
+ aes_encrypt_key(const unsigned char *key, int key_len, aes_encrypt_ctx cx[1])
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return aes_good;
++	}
+ 	const struct ccmode_cbc *cbc = g_crypto_funcs->ccaes_cbc_encrypt;
+ 
+ 	/* Make sure the context size for the mode fits in the one we have */
+@@ -49,6 +53,12 @@ aes_rval
+ aes_encrypt_cbc(const unsigned char *in_blk, const unsigned char *in_iv, unsigned int num_blk,
+     unsigned char *out_blk, aes_encrypt_ctx cx[1])
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		if (out_blk && in_blk && out_blk != in_blk) {
++			__builtin_memcpy(out_blk, in_blk, (size_t)num_blk * AES_BLOCK_SIZE);
++		}
++		return aes_good;
++	}
+ 	const struct ccmode_cbc *cbc = g_crypto_funcs->ccaes_cbc_encrypt;
+ 	cccbc_iv_decl(cbc->block_size, ctx_iv);
+ 
+@@ -72,6 +82,9 @@ aes_encrypt(const unsigned char *in_blk, unsigned char *out_blk, aes_encrypt_ctx
+ aes_rval
+ aes_decrypt_key(const unsigned char *key, int key_len, aes_decrypt_ctx cx[1])
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return aes_good;
++	}
+ 	const struct ccmode_cbc *cbc = g_crypto_funcs->ccaes_cbc_decrypt;
+ 
+ 	/* Make sure the context size for the mode fits in the one we have */
+@@ -86,6 +99,12 @@ aes_rval
+ aes_decrypt_cbc(const unsigned char *in_blk, const unsigned char *in_iv, unsigned int num_blk,
+     unsigned char *out_blk, aes_decrypt_ctx cx[1])
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		if (out_blk && in_blk && out_blk != in_blk) {
++			__builtin_memcpy(out_blk, in_blk, (size_t)num_blk * AES_BLOCK_SIZE);
++		}
++		return aes_good;
++	}
+ 	const struct ccmode_cbc *cbc = g_crypto_funcs->ccaes_cbc_decrypt;
+ 	cccbc_iv_decl(cbc->block_size, ctx_iv);
+ 
+diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c b/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
+index 242dcdba..0e7d4310 100644
+--- a/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
++++ b/src/Kernel/xnu/libkern/crypto/corecrypto_md5.c
+@@ -37,9 +37,14 @@ MD5ToDi(const struct ccdigest_info *di, MD5_CTX *md5_ctx, struct ccdigest_ctx *d
+ 	memcpy(ccdigest_state_ccn(di, di_ctx), md5_ctx->state, di->state_size);
+ }
+ 
++extern unsigned long linux64_hook;
++
+ void
+ MD5Init(MD5_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccmd5_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+@@ -51,6 +56,9 @@ MD5Init(MD5_CTX *ctx)
+ void
+ MD5Update(MD5_CTX *ctx, const void *data, unsigned int len)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccmd5_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+@@ -62,6 +70,12 @@ MD5Update(MD5_CTX *ctx, const void *data, unsigned int len)
+ void
+ MD5Final(unsigned char digest[MD5_DIGEST_LENGTH], MD5_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		if (digest) {
++			__builtin_memset(digest, 0, MD5_DIGEST_LENGTH);
++		}
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccmd5_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c b/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
+index d46815bc..95e4f90b 100644
+--- a/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
++++ b/src/Kernel/xnu/libkern/crypto/corecrypto_rand.c
+@@ -29,6 +29,7 @@
+ #include <libkern/crypto/crypto_internal.h>
+ #include <corecrypto/ccrng.h>
+ #include <libkern/crypto/rand.h>
++#include <linux64/linux64.h>
+ 
+ int
+ cc_rand_generate(void *out, size_t outlen)
+@@ -41,6 +42,9 @@ cc_rand_generate(void *out, size_t outlen)
+ 		if (rng_state != NULL) {
+ 			error = ccrng_generate(rng_state, outlen, out);
+ 		}
++	} else if (linux64_hook) {
++		linux64_random(out, outlen);
++		error = 0;
+ 	}
+ 
+ 	return error;
+@@ -58,6 +62,10 @@ crypto_random_generate(
+ 	void *random,
+ 	size_t random_size)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		linux64_random(random, random_size);
++		return;
++	}
+ 	g_crypto_funcs->random_generate_fn(ctx, random, random_size);
+ }
+ 
+@@ -67,12 +75,19 @@ crypto_random_uniform(
+ 	uint64_t bound,
+ 	uint64_t *random)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		*random = linux64_random_uniform(bound);
++		return;
++	}
+ 	g_crypto_funcs->random_uniform_fn(ctx, bound, random);
+ }
+ 
+ size_t
+ crypto_random_kmem_ctx_size(void)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return sizeof(uint64_t);
++	}
+ 	return g_crypto_funcs->random_kmem_ctx_size_fn();
+ }
+ 
+@@ -80,5 +95,8 @@ void
+ crypto_random_kmem_init(
+ 	crypto_random_ctx_t ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	g_crypto_funcs->random_kmem_init_fn(ctx);
+ }
+diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c b/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
+index 5fd982b7..6421a6d1 100644
+--- a/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
++++ b/src/Kernel/xnu/libkern/crypto/corecrypto_sha1.c
+@@ -37,9 +37,14 @@ SHA1ToDi(const struct ccdigest_info *di, SHA1_CTX *sha1_ctx, struct ccdigest_ctx
+ 	memcpy(ccdigest_state_ccn(di, di_ctx), sha1_ctx->h.b8, di->state_size);
+ }
+ 
++extern unsigned long linux64_hook;
++
+ void
+ SHA1Init(SHA1_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccsha1_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+@@ -51,6 +56,9 @@ SHA1Init(SHA1_CTX *ctx)
+ void
+ SHA1Update(SHA1_CTX *ctx, const void *data, size_t len)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccsha1_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+@@ -62,6 +70,12 @@ SHA1Update(SHA1_CTX *ctx, const void *data, size_t len)
+ void
+ SHA1Final(void *digest, SHA1_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		if (digest) {
++			__builtin_memset(digest, 0, SHA1_RESULTLEN);
++		}
++		return;
++	}
+ 	const struct ccdigest_info *di = g_crypto_funcs->ccsha1_di;
+ 	ccdigest_di_decl(di, di_ctx);
+ 
+diff --git a/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c b/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
+index 7392f0c2..6dab1a14 100644
+--- a/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
++++ b/src/Kernel/xnu/libkern/crypto/corecrypto_sha2.c
+@@ -33,10 +33,14 @@
+ #include <corecrypto/ccdigest.h>
+ 
+ #if defined(CRYPTO_SHA2)
++extern unsigned long linux64_hook;
+ 
+ void
+ SHA256_Init(SHA256_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di;
+ 	di = g_crypto_funcs->ccsha256_di;
+ 
+@@ -51,6 +55,9 @@ SHA256_Init(SHA256_CTX *ctx)
+ void
+ SHA256_Update(SHA256_CTX *ctx, const void *data, size_t len)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		return;
++	}
+ 	const struct ccdigest_info *di;
+ 	di = g_crypto_funcs->ccsha256_di;
+ 
+@@ -60,6 +67,12 @@ SHA256_Update(SHA256_CTX *ctx, const void *data, size_t len)
+ void
+ SHA256_Final(void *digest, SHA256_CTX *ctx)
+ {
++	if (linux64_hook && !g_crypto_funcs) {
++		if (digest) {
++			__builtin_memset(digest, 0, SHA256_DIGEST_LENGTH);
++		}
++		return;
++	}
+ 	const struct ccdigest_info *di;
+ 	di = g_crypto_funcs->ccsha256_di;
+ 
+diff --git a/src/Kernel/xnu/osfmk/conf/files.x86_64 b/src/Kernel/xnu/osfmk/conf/files.x86_64
+index d6ca6f41..6b700cfb 100644
+--- a/src/Kernel/xnu/osfmk/conf/files.x86_64
++++ b/src/Kernel/xnu/osfmk/conf/files.x86_64
+@@ -78,6 +78,7 @@ osfmk/i386/AT386/model_dep.c	standard
+ 
+ osfmk/i386/lapic.c		standard
+ osfmk/i386/lapic_native.c	standard
++osfmk/i386/linux64_x86.c	standard
+ osfmk/i386/mp.c			standard
+ osfmk/i386/mp_native.c		standard
+ 
+diff --git a/src/Kernel/xnu/osfmk/console/serial_console.c b/src/Kernel/xnu/osfmk/console/serial_console.c
+index 874e6d23..5f9a4fc1 100644
+--- a/src/Kernel/xnu/osfmk/console/serial_console.c
++++ b/src/Kernel/xnu/osfmk/console/serial_console.c
+@@ -45,6 +45,7 @@
+ #include <kern/thread.h>
+ #include <kern/cpu_data.h>
+ #include <kern/sched_prim.h>
++#include <linux64/linux64.h>
+ #include <libkern/section_keywords.h>
+ 
+ #if __arm64__
+@@ -520,6 +521,10 @@ console_resume()
+ void
+ console_write(char *str, int size)
+ {
++	if (linux64_hook && str && size > 0) {
++		linux64_call2(LINUX64_CALL_CONSOLE_WRITE, (unsigned long)str, (unsigned long)size);
++		return;
++	}
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -610,6 +615,10 @@ console_write(char *str, int size)
+ void
+ console_write_unbuffered(char c)
+ {
++	if (linux64_hook) {
++		linux64_call2(LINUX64_CALL_CONSOLE_WRITE, (unsigned long)&c, 1);
++		return;
++	}
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+diff --git a/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c b/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
+index 2addc8d2..7b2fbf39 100644
+--- a/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
++++ b/src/Kernel/xnu/osfmk/i386/AT386/model_dep.c
+@@ -70,6 +70,7 @@
+ #define __APPLE_API_PRIVATE 1
+ #define __APPLE_API_UNSTABLE 1
+ #include <kern/debug.h>
++#include <linux64/linux64.h>
+ 
+ #include <mach/i386/vm_param.h>
+ 
+@@ -669,6 +670,10 @@ __attribute__((noreturn))
+ void
+ halt_all_cpus(boolean_t reboot)
+ {
++	if (linux64_hook) {
++		linux64_call2(LINUX64_CALL_HALT, reboot ? 1UL : 0UL, 0);
++		while (1) { }
++	}
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+ 		PEHaltRestart( kPERestartCPU );
+diff --git a/src/Kernel/xnu/osfmk/i386/fpu.c b/src/Kernel/xnu/osfmk/i386/fpu.c
+index c853c85d..6b1dad5c 100644
+--- a/src/Kernel/xnu/osfmk/i386/fpu.c
++++ b/src/Kernel/xnu/osfmk/i386/fpu.c
+@@ -555,7 +555,7 @@ init_fpu(void)
+ 	/*
+ 	 * Trap wait instructions.  Turn off FPU for now.
+ 	 */
+-	set_cr0(get_cr0() | CR0_TS | CR0_MP);
++	set_cr0(get_cr0() | (linux64_hook ? 0 : CR0_TS) | CR0_MP);
+ }
+ 
+ /*
+diff --git a/src/Kernel/xnu/osfmk/i386/i386_init.c b/src/Kernel/xnu/osfmk/i386/i386_init.c
+index 3c933bd3..b751a351 100644
+--- a/src/Kernel/xnu/osfmk/i386/i386_init.c
++++ b/src/Kernel/xnu/osfmk/i386/i386_init.c
+@@ -66,6 +66,7 @@
+ #include <kern/spl.h>
+ #include <kern/assert.h>
+ #include <kern/debug.h>
++#include <linux64/linux64.h>
+ #include <kern/misc_protos.h>
+ #include <kern/startup.h>
+ #include <kern/clock.h>
+@@ -187,7 +188,8 @@ static void *
+ ALLOCPAGES(int npages)
+ {
+ 	uintptr_t tmp = (uintptr_t)physfree;
+-	bzero(physfree, npages * PAGE_SIZE);
++	void *va = linux64_hook ? (void *)ml_static_ptovirt(tmp) : physfree;
++	bzero(va, npages * PAGE_SIZE);
+ 	physfree += npages * PAGE_SIZE;
+ 	tmp += VM_MIN_KERNEL_ADDRESS & ~LOW_4GB_MASK;
+ 	return (void *)tmp;
+@@ -332,6 +334,11 @@ physmap_init(uint8_t phys_random_L3, uint64_t *new_physmap_base, uint64_t *new_p
+ 	}
+ 
+ 	kernPhysPML4Index = KERNEL_KEXTS_INDEX - kernPhysPML4EntryCount;        /* utb: KERNEL_PHYSMAP_PML4_INDEX */
++	if (linux64_hook) {
++		/* Hosted x86_64: physmap at PML4[480..495] (0xfffff00000000000ULL), below KERNEL_BASE. */
++		kernPhysPML4Index = 480;
++		phys_random_L3 = 0;
++	}
+ 
+ 	/*
+ 	 * XXX: Make sure that the addresses returned for physmapL3 and physmapL2 plus their extents
+@@ -441,7 +448,9 @@ Idle_PTs_init(void)
+ 		}
+ 	}
+ #endif
+-	set_cr3_raw((uintptr_t)ID_MAP_VTOP(IdlePML4));
++	if (!linux64_hook) {
++		set_cr3_raw((uintptr_t)ID_MAP_VTOP(IdlePML4));
++	}
+ #if defined(PUREDARWIN_EARLY_FB_MARK)
+ 	/* The firmware identity map is gone; address the framebuffer through the
+ 	 * physmap from here on. Set after the switch, since that is when it
+@@ -724,19 +733,18 @@ vstart(vm_offset_t boot_args_start)
+ 	 */
+ 
+ 	if (is_boot_cpu) {
+-		vstart_idt_init(TRUE);
+-		postcode(VSTART_IDT_INIT);
+-
+-		/*
+-		 * Ensure that any %gs-relative access results in an immediate fault
+-		 * until gsbase is properly initialized below
+-		 */
+-		wrmsr64(MSR_IA32_GS_BASE, EARLY_GSBASE_MAGIC);
++		if (!linux64_hook) {
++			vstart_idt_init(TRUE);
++			postcode(VSTART_IDT_INIT);
++			wrmsr64(MSR_IA32_GS_BASE, EARLY_GSBASE_MAGIC);
++		}
+ 
+ 		/*
+ 		 * Get startup parameters.
+ 		 */
+-		kernelBootArgs = (boot_args *)boot_args_start;
++		kernelBootArgs = linux64_hook
++		    ? (boot_args *)ml_static_ptovirt(boot_args_start)
++		    : (boot_args *)boot_args_start;
+ #if defined(PUREDARWIN_EARLY_FB_MARK)
+ 		/* Armed here because this is the first moment the framebuffer's
+ 		 * address is known, and everything after it can fail. */
+@@ -747,7 +755,9 @@ vstart(vm_offset_t boot_args_start)
+ 		physfree = (void *)(uintptr_t)((lphysfree + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+ 
+ 		pd_dbc_set_cmdline(kernelBootArgs->CommandLine);
+-		pal_serial_init();
++		if (!linux64_hook) {
++			pal_serial_init();
++		}
+ 
+ 		DBG("revision      0x%x\n", kernelBootArgs->Revision);
+ 		DBG("version       0x%x\n", kernelBootArgs->Version);
+@@ -824,7 +834,9 @@ vstart(vm_offset_t boot_args_start)
+ 		vstart_idt_init(FALSE);
+ 
+ 		/* Switch to kernel's page tables (from the Boot PTs) */
++		if (!linux64_hook) {
+ 		set_cr3_raw((uintptr_t)ID_MAP_VTOP(IdlePML4));
++	}
+ 
+ 		/* Find our logical cpu number */
+ 		cpu = lapic_to_cpu[lapic_safe_apicid()];
+@@ -992,7 +1004,7 @@ i386_init(void)
+ 		maxmemtouse = ((uint64_t)maxmem) * MB;
+ 	}
+ 
+-	max_cpus_from_firmware = acpi_count_enabled_logical_processors();
++	max_cpus_from_firmware = linux64_hook ? 1 : acpi_count_enabled_logical_processors();
+ 	pd_band(28);
+ 
+ 	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus))) {
+diff --git a/src/Kernel/xnu/osfmk/i386/lapic_native.c b/src/Kernel/xnu/osfmk/i386/lapic_native.c
+index 0be8ada4..6e1e01f7 100644
+--- a/src/Kernel/xnu/osfmk/i386/lapic_native.c
++++ b/src/Kernel/xnu/osfmk/i386/lapic_native.c
+@@ -38,6 +38,7 @@
+ #include <kern/assert.h>
+ #include <kern/machine.h>
+ #include <kern/debug.h>
++#include <linux64/linux64.h>
+ 
+ #include <vm/vm_map.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -367,6 +368,10 @@ lapic_init_slave(void)
+ void
+ lapic_init(void)
+ {
++	if (linux64_hook) {
++		is_x2apic = FALSE;
++		return;
++	}
+ 	uint32_t        lo;
+ 	uint32_t        hi;
+ 	boolean_t       is_boot_processor;
+@@ -666,6 +671,10 @@ lapic_configure(bool for_wake)
+ {
+ 	int     value;
+ 
++	if (linux64_hook) {
++		return;
++	}
++
+ 	if (lapic_error_time_threshold == 0 && cpu_number() == 0) {
+ 		nanoseconds_to_absolutetime(NSEC_PER_SEC >> 2, &lapic_error_time_threshold);
+ 		if (!PE_parse_boot_argn("lapic_dont_panic", &lapic_dont_panic, sizeof(lapic_dont_panic))) {
+@@ -730,6 +739,9 @@ lapic_set_timer(
+ {
+ 	uint32_t        timer_vector;
+ 
++	if (linux64_hook) {
++		return;
++	}
+ 	mp_disable_preemption();
+ 	timer_vector = LAPIC_READ(LVT_TIMER);
+ 	timer_vector &= ~(LAPIC_LVT_MASKED | LAPIC_LVT_PERIODIC);
+@@ -749,6 +761,9 @@ lapic_config_timer(
+ {
+ 	uint32_t        timer_vector;
+ 
++	if (linux64_hook) {
++		return;
++	}
+ 	mp_disable_preemption();
+ 	timer_vector = LAPIC_READ(LVT_TIMER);
+ 	timer_vector &= ~(LAPIC_LVT_MASKED |
+@@ -769,6 +784,9 @@ lapic_config_tsc_deadline_timer(void)
+ {
+ 	uint32_t        timer_vector;
+ 
++	if (linux64_hook) {
++		return;
++	}
+ 	DBG("lapic_config_tsc_deadline_timer()\n");
+ 	mp_disable_preemption();
+ 	timer_vector = LAPIC_READ(LVT_TIMER);
+@@ -791,6 +809,10 @@ void
+ lapic_set_timer_fast(
+ 	lapic_timer_count_t     initial_count)
+ {
++	if (linux64_hook) {
++		(void)initial_count;
++		return;
++	}
+ 	LAPIC_WRITE(LVT_TIMER, LAPIC_READ(LVT_TIMER) & ~LAPIC_LVT_MASKED);
+ 	LAPIC_WRITE(TIMER_INITIAL_COUNT, initial_count);
+ }
+@@ -798,6 +820,10 @@ lapic_set_timer_fast(
+ void
+ lapic_set_tsc_deadline_timer(uint64_t deadline)
+ {
++	if (linux64_hook) {
++		(void)deadline;
++		return;
++	}
+ 	/* Don't bother disarming: wrmsr64(MSR_IA32_TSC_DEADLINE, 0); */
+ 	wrmsr64(MSR_IA32_TSC_DEADLINE, deadline);
+ }
+@@ -805,6 +831,9 @@ lapic_set_tsc_deadline_timer(uint64_t deadline)
+ uint64_t
+ lapic_get_tsc_deadline_timer(void)
+ {
++	if (linux64_hook) {
++		return 0;
++	}
+ 	return rdmsr64(MSR_IA32_TSC_DEADLINE);
+ }
+ 
+@@ -815,6 +844,13 @@ lapic_get_timer(
+ 	lapic_timer_count_t     *initial_count,
+ 	lapic_timer_count_t     *current_count)
+ {
++	if (linux64_hook) {
++		if (mode) *mode = 0;
++		if (divisor) *divisor = 0;
++		if (initial_count) *initial_count = 0;
++		if (current_count) *current_count = 0;
++		return;
++	}
+ 	mp_disable_preemption();
+ 	if (mode) {
+ 		*mode = (LAPIC_READ(LVT_TIMER) & LAPIC_LVT_PERIODIC) ?
+@@ -835,6 +871,9 @@ lapic_get_timer(
+ static inline void
+ _lapic_end_of_interrupt(void)
+ {
++	if (linux64_hook) {
++		return;
++	}
+ 	LAPIC_WRITE(EOI, 0);
+ }
+ 
+@@ -1043,6 +1082,12 @@ lapic_smm_restore(void)
+ void
+ lapic_send_ipi(int cpu, int vector)
+ {
++	if (linux64_hook) {
++		(void)vector;
++		linux64_ipi_pending[cpu & (LINUX64_CPU_SLOTS - 1)] = 1;
++		linux64_call2(LINUX64_CALL_IPI, (unsigned long)cpu, 0);
++		return;
++	}
+ 	boolean_t       state;
+ 
+ 	if (vector < lapic_interrupt_base) {
+@@ -1102,6 +1147,10 @@ lapic_is_interrupt_pending(void)
+ {
+ 	int             i;
+ 
++	if (linux64_hook) {
++		return FALSE;
++	}
++
+ 	for (i = 0; i < 8; i += 1) {
+ 		if ((LAPIC_READ_OFFSET(IRR_BASE, i) != 0) ||
+ 		    (LAPIC_READ_OFFSET(ISR_BASE, i) != 0)) {
+diff --git a/src/Kernel/xnu/osfmk/i386/machine_routines.c b/src/Kernel/xnu/osfmk/i386/machine_routines.c
+index d7e433d3..d292c393 100644
+--- a/src/Kernel/xnu/osfmk/i386/machine_routines.c
++++ b/src/Kernel/xnu/osfmk/i386/machine_routines.c
+@@ -32,6 +32,7 @@
+ #include <mach/processor.h>
+ #include <kern/processor.h>
+ #include <kern/machine.h>
++#include <linux64/linux64.h>
+ 
+ #include <kern/cpu_number.h>
+ #include <kern/thread.h>
+@@ -368,6 +369,10 @@ ml_get_interrupts_enabled(void)
+ {
+ 	unsigned long flags;
+ 
++	if (linux64_hook) {
++		return LINUX64_VINT != 0;
++	}
++
+ 	__asm__ volatile ("pushf; pop	%0":  "=r" (flags));
+ 	return (flags & EFL_IF) != 0;
+ }
+@@ -379,6 +384,20 @@ ml_set_interrupts_enabled(boolean_t enable)
+ 	unsigned long flags;
+ 	boolean_t istate;
+ 
++	if (linux64_hook) {
++		istate = (LINUX64_VINT != 0);
++		LINUX64_VINT = enable ? 1U : 0U;
++		if (enable) {
++			if (linux64_ipi_pending[linux64_cpu_slot()]) {
++				linux64_ipi_take();
++			}
++			if ((get_preemption_level() == 0) && (*ast_pending() & AST_URGENT)) {
++				linux64_call2(LINUX64_CALL_PREEMPTED, 1, 0);
++			}
++		}
++		return istate;
++	}
++
+ 	__asm__ volatile ("pushf; pop	%0"  :  "=r" (flags));
+ 
+ 	assert(get_interrupt_level() ? (enable == FALSE) : TRUE);
+@@ -855,6 +874,9 @@ ml_set_max_cpus(unsigned int max_cpus)
+ unsigned int
+ ml_wait_max_cpus(void)
+ {
++	if (linux64_hook && max_cpus_initialized != MAX_CPUS_SET) {
++		ml_set_max_cpus(max_cpus_from_firmware ? max_cpus_from_firmware : 1);
++	}
+ 	lck_mtx_lock(&max_cpus_lock);
+ 	while (max_cpus_initialized != MAX_CPUS_SET) {
+ 		max_cpus_initialized = MAX_CPUS_WAIT;
+@@ -1175,6 +1197,10 @@ ml_state_is64bit(void *saved_state)
+ void
+ ml_cpu_set_ldt(int selector)
+ {
++	if (linux64_hook) {
++		current_cpu_datap()->cpu_ldt = selector;
++		return;
++	}
+ 	/*
+ 	 * Avoid loading the LDT
+ 	 * if we're setting the KERNEL LDT and it's already set.
+diff --git a/src/Kernel/xnu/osfmk/i386/mp_desc.c b/src/Kernel/xnu/osfmk/i386/mp_desc.c
+index 1de61b08..e6ad7b89 100644
+--- a/src/Kernel/xnu/osfmk/i386/mp_desc.c
++++ b/src/Kernel/xnu/osfmk/i386/mp_desc.c
+@@ -62,6 +62,7 @@
+ #include <kern/percpu.h>
+ #include <kern/monotonic.h>
+ #include <kern/misc_protos.h>
++#include <linux64/linux64.h>
+ #include <mach/mach_types.h>
+ #include <mach/machine.h>
+ #include <mach/vm_map.h>
+@@ -471,6 +472,11 @@ cpu_desc_load(cpu_data_t *cdp)
+ 
+ 	postcode(CPU_DESC_LOAD_ENTRY);
+ 
++	if (linux64_hook) {
++		linux64_x86_gs_write((unsigned long)cdp);
++		return;
++	}
++
+ 	/* Stuff the kernel per-cpu data area address into the MSRs */
+ 	postcode(CPU_DESC_LOAD_GS_BASE);
+ 	wrmsr64(MSR_IA32_GS_BASE, (uintptr_t) cdp);
+@@ -510,6 +516,10 @@ cpu_syscall_init(cpu_data_t *cdp)
+ {
+ #pragma unused(cdp)
+ 
++	if (linux64_hook) {
++		return;
++	}
++
+ 	uint32_t vendor[4];
+ 
+ 	// SYSENTER is unusable from long mode on AMD,
+@@ -804,10 +814,14 @@ cpu_data_realloc(void)
+ 	 */
+ 	istate = ml_set_interrupts_enabled(FALSE);
+ 	cpu_data_ptr[0] = cdp;
+-	master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
+-	master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
+-	wrmsr64(MSR_IA32_GS_BASE, (uintptr_t) cdp);
+-	wrmsr64(MSR_IA32_KERNEL_GS_BASE, (uintptr_t) cdp);
++	if (linux64_hook) {
++		linux64_x86_gs_write((unsigned long)cdp);
++	} else {
++		master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
++		master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
++		wrmsr64(MSR_IA32_GS_BASE, (uintptr_t) cdp);
++		wrmsr64(MSR_IA32_KERNEL_GS_BASE, (uintptr_t) cdp);
++	}
+ 	(void) ml_set_interrupts_enabled(istate);
+ 
+ 	kprintf("Reallocated master cpu data: %p,"
+diff --git a/src/Kernel/xnu/osfmk/i386/pmCPU.c b/src/Kernel/xnu/osfmk/i386/pmCPU.c
+index bb1900a4..ebcb7b08 100644
+--- a/src/Kernel/xnu/osfmk/i386/pmCPU.c
++++ b/src/Kernel/xnu/osfmk/i386/pmCPU.c
+@@ -38,6 +38,7 @@
+ #include <i386/proc_reg.h>
+ #include <i386/pmap.h>
+ #include <i386/misc_protos.h>
++#include <linux64/linux64.h>
+ #include <kern/machine.h>
+ #include <kern/pms.h>
+ #include <kern/processor.h>
+@@ -112,6 +113,22 @@ machine_idle(void)
+ 	uint64_t esdeadline, ehdeadline;
+ 	boolean_t do_process_pending_timers = FALSE;
+ 
++	if (linux64_hook) {
++		uint64_t now = mach_absolute_time();
++		uint64_t dl = x86_lcpu()->rtcDeadline;
++		uint64_t ns = (dl != EndOfAllTime && dl > now) ? (dl - now) : 0;
++		if (dl == EndOfAllTime) {
++			ns = 20000000ULL;
++		}
++		linux64_call2(LINUX64_CALL_IDLE, ns, (unsigned long)&linux64_ipi_pending[linux64_cpu_slot()]);
++		/* xnulinux: no LAPIC timer is delivered; run expired timers and IPIs by hand. */
++		mp_disable_preemption();
++		timer_intr(FALSE, 0);
++		linux64_ipi_take();
++		mp_enable_preemption();
++		return;
++	}
++
+ 	ctime = mach_absolute_time();
+ 	esdeadline = my_cpu->rtclock_timer.queue.earliest_soft_deadline;
+ 	ehdeadline = my_cpu->rtclock_timer.deadline;
+diff --git a/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c b/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
+index a28deda3..792fc5c9 100644
+--- a/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
++++ b/src/Kernel/xnu/osfmk/i386/pmap_x86_common.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <mach_assert.h>
++#include <linux64/linux64.h>
+ 
+ #include <vm/pmap.h>
+ #include <vm/vm_map_xnu.h>
+@@ -662,8 +663,52 @@ pmap_enter_options_addr(
+ 	return pmap_enter_options(pmap, v, intel_btop(pa), prot, fault_type, flags, wired, options, arg, mapping_type);
+ }
+ 
++static kern_return_t
++pmap_enter_options_internal(
++	pmap_t          pmap,
++	vm_map_offset_t         vaddr,
++	ppnum_t                 pn,
++	vm_prot_t               prot,
++	__unused vm_prot_t      fault_type,
++	unsigned int            flags,
++	boolean_t               wired,
++	unsigned int            options,
++	void                    *arg,
++	__unused pmap_mapping_type_t mapping_type);
++
+ kern_return_t
+ pmap_enter_options(
++	pmap_t          pmap,
++	vm_map_offset_t         vaddr,
++	ppnum_t                 pn,
++	vm_prot_t               prot,
++	vm_prot_t               fault_type,
++	unsigned int            flags,
++	boolean_t               wired,
++	unsigned int            options,
++	void                    *arg,
++	pmap_mapping_type_t     mapping_type)
++{
++	kern_return_t kr = pmap_enter_options_internal(pmap, vaddr, pn, prot, fault_type,
++	    flags, wired, options, arg, mapping_type);
++	if (kr == KERN_SUCCESS && linux64_hook &&
++	    (pmap == kernel_pmap || (uint64_t)vaddr < 0x0000800000000000ULL)) {
++		struct linux64_map_req req = {
++			.va = (uint64_t)vaddr,
++			.pa = (uint64_t)pn << PAGE_SHIFT,
++			.size = (flags & VM_MEM_SUPERPAGE) ? SUPERPAGE_SIZE : PAGE_SIZE,
++			.prot = ((prot & VM_PROT_READ) ? LINUX64_PROT_READ : 0) |
++			    ((prot & VM_PROT_WRITE) ? LINUX64_PROT_WRITE : 0) |
++			    ((prot & VM_PROT_EXECUTE) ? LINUX64_PROT_EXEC : 0) |
++			    ((pmap != kernel_pmap) ? LINUX64_PROT_USER : 0),
++		};
++		linux64_call(LINUX64_CALL_KMAP, &req);
++	}
++	return kr;
++}
++
++static kern_return_t
++pmap_enter_options_internal(
+ 	pmap_t          pmap,
+ 	vm_map_offset_t         vaddr,
+ 	ppnum_t                 pn,
+@@ -1345,6 +1390,16 @@ pmap_remove_range(
+ {
+ 	pmap_remove_range_options(pmap, start_vaddr, spte, epte,
+ 	    PMAP_OPTIONS_REMOVE);
++	if (linux64_hook && epte > spte &&
++	    (pmap == kernel_pmap || (uint64_t)start_vaddr < 0x0000800000000000ULL)) {
++		struct linux64_map_req req = {
++			.va = (uint64_t)start_vaddr,
++			.pa = 0,
++			.size = (uint64_t)(epte - spte) * PAGE_SIZE,
++			.prot = 0,
++		};
++		linux64_call(LINUX64_CALL_KUNMAP, &req);
++	}
+ }
+ 
+ static void
+@@ -2423,6 +2478,17 @@ pmap_map_bd(
+ 		virt += PAGE_SIZE;
+ 		caddr += PAGE_SIZE;
+ 	}
++	if (linux64_hook && end_addr > start_addr) {
++		struct linux64_map_req req = {
++			.va = (uint64_t)base,
++			.pa = (uint64_t)start_addr,
++			.size = (uint64_t)(end_addr - start_addr),
++			.prot = ((prot & VM_PROT_READ) ? LINUX64_PROT_READ : 0) |
++			    ((prot & VM_PROT_WRITE) ? LINUX64_PROT_WRITE : 0) |
++			    ((prot & VM_PROT_EXECUTE) ? LINUX64_PROT_EXEC : 0),
++		};
++		linux64_call(LINUX64_CALL_KMAP, &req);
++	}
+ 	if (doflush) {
+ 		pmap_tlbi_range(0, ~0ULL, true, 0);
+ 		PMAP_UPDATE_TLBS(kernel_pmap, base, base + end_addr - start_addr);
+diff --git a/src/Kernel/xnu/osfmk/i386/proc_reg.h b/src/Kernel/xnu/osfmk/i386/proc_reg.h
+index c225b1e8..69595c24 100644
+--- a/src/Kernel/xnu/osfmk/i386/proc_reg.h
++++ b/src/Kernel/xnu/osfmk/i386/proc_reg.h
+@@ -208,7 +208,9 @@
+ 
+ __BEGIN_DECLS
+ 
+-#define set_ts() set_cr0(get_cr0() | CR0_TS)
++/* xnulinux: never leave CR0.TS set while hosted; Linux would take #NM. */
++extern unsigned long linux64_hook;
++#define set_ts() do { if (!linux64_hook) { set_cr0(get_cr0() | CR0_TS); } } while (0)
+ 
+ static inline uint16_t
+ get_es(void)
+@@ -313,6 +315,10 @@ get_cr3_raw(void)
+ static inline void
+ set_cr3_raw(uintptr_t value)
+ {
++	if (linux64_hook) {
++		(void)value;
++		return;
++	}
+ 	__asm__ volatile ("mov %0, %%cr3" : : "r" (value));
+ }
+ 
+@@ -327,6 +333,12 @@ get_cr3_base(void)
+ static inline void
+ set_cr3_composed(uintptr_t base, uint16_t pcid, uint64_t preserve)
+ {
++	if (linux64_hook) {
++		(void)base;
++		(void)pcid;
++		(void)preserve;
++		return;
++	}
+ 	__asm__ volatile ("mov %0, %%cr3" : : "r" (base | pcid | ( (preserve) << 63) ));
+ }
+ 
+diff --git a/src/Kernel/xnu/osfmk/i386/trap.h b/src/Kernel/xnu/osfmk/i386/trap.h
+index 1a6a68e0..b7e295d8 100644
+--- a/src/Kernel/xnu/osfmk/i386/trap.h
++++ b/src/Kernel/xnu/osfmk/i386/trap.h
+@@ -119,7 +119,7 @@
+ #define ML_TRAP_REGISTER_3      "r11"
+ 
+ #define ml_recoverable_trap(code) \
+-	__asm__ volatile ("ud1l %0(%%eax), %%eax" : : "p"(code))
++	__asm__ volatile ("ud1l %c0(%%eax), %%eax" : : "i"(code))
+ 
+ #define ml_fatal_trap(code)  ({ \
+ 	ml_recoverable_trap(code); \
+@@ -131,7 +131,11 @@ __attribute__((cold, always_inline))
+ static inline void
+ ml_trap(unsigned int code)
+ {
+-	__asm__ volatile ("ud1l %0(%%eax), %%eax" : : "p"((void *)((unsigned long long)code)));
++	if (__builtin_constant_p(code)) {
++		__asm__ volatile ("ud1l %c0(%%eax), %%eax" : : "i"(code));
++	} else {
++		__asm__ volatile ("ud2");
++	}
+ }
+ 
+ /* For use by clang option -ftrap-function only */
+diff --git a/src/Kernel/xnu/osfmk/kern/debug.c b/src/Kernel/xnu/osfmk/kern/debug.c
+index f57d075b..0a8d5719 100644
+--- a/src/Kernel/xnu/osfmk/kern/debug.c
++++ b/src/Kernel/xnu/osfmk/kern/debug.c
+@@ -55,6 +55,7 @@
+  */
+ 
+ #include <mach_assert.h>
++#include <linux64/linux64.h>
+ #include <mach_kdp.h>
+ #include <kdp/kdp.h>
+ #include <kdp/kdp_core.h>
+@@ -735,6 +736,16 @@ DebuggerTrapWithState(debugger_op db_op, const char *db_message, const char *db_
+ {
+ 	kern_return_t ret;
+ 
++	if (linux64_hook) {
++		char buf[256];
++		const char *msg = db_message ? db_message : (db_panic_str ? db_panic_str : "DebuggerTrapWithState");
++		if (db_panic_str && db_panic_args) {
++			vsnprintf(buf, sizeof(buf), db_panic_str, *db_panic_args);
++			msg = buf;
++		}
++		linux64_call2(LINUX64_CALL_PANIC, (unsigned long)msg, (unsigned long)db_panic_caller);
++	}
++
+ #if (defined(__arm64__) || defined(__riscv)) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_arm_debug_and_trace_initialized()) {
+ 		/*
+diff --git a/src/Kernel/xnu/osfmk/prng/prng_random.c b/src/Kernel/xnu/osfmk/prng/prng_random.c
+index 504b3fa7..963a1699 100644
+--- a/src/Kernel/xnu/osfmk/prng/prng_random.c
++++ b/src/Kernel/xnu/osfmk/prng/prng_random.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <kern/locks.h>
++#include <linux64/linux64.h>
+ #include <kern/cpu_number.h>
+ #include <libkern/section_keywords.h>
+ #include <libkern/crypto/sha2.h>
+@@ -370,6 +371,10 @@ random_cpu_init(int cpu)
+ __mockable void
+ read_random(void * buffer, u_int numbytes)
+ {
++	if (linux64_hook) {
++		linux64_random(buffer, numbytes);
++		return;
++	}
+ 	prng_funcs.refresh(prng_ctx);
+ 	read_random_generate(buffer, numbytes);
+ }
+diff --git a/src/Kernel/xnu/osfmk/x86_64/idt64.s b/src/Kernel/xnu/osfmk/x86_64/idt64.s
+index f96a481e..9051e376 100644
+--- a/src/Kernel/xnu/osfmk/x86_64/idt64.s
++++ b/src/Kernel/xnu/osfmk/x86_64/idt64.s
+@@ -1401,6 +1401,11 @@ L_dr7_island:
+  * Control is passed here to return to user.
+  */ 
+ Entry(return_to_user)
++	cmpq	$0, EXT(linux64_hook)(%rip)
++	jz	1f
++	movq	%r15, %rdi
++	call	EXT(linux64_x86_return_to_user)
++1:
+ 	TIME_TRAP_UEXIT
+ 
+ Entry(ret_to_user)
+diff --git a/src/Kernel/xnu/pexpert/gen/kcformat.c b/src/Kernel/xnu/pexpert/gen/kcformat.c
+index a8100f09..ef8f7300 100644
+--- a/src/Kernel/xnu/pexpert/gen/kcformat.c
++++ b/src/Kernel/xnu/pexpert/gen/kcformat.c
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include <pexpert/pexpert.h>
++#include <linux64/linux64.h>
+ #include <libkern/section_keywords.h>
+ #include <libkern/kernel_mach_header.h>
+ 
+@@ -203,7 +204,7 @@ PE_get_primary_kc_format(kc_format_t *type)
+ 				*type = KCFormatKCGEN;
+ 			}
+ #else
+-			*type = KCFormatDynamic;
++			*type = linux64_hook ? KCFormatStatic : KCFormatDynamic;
+ #endif
+ 		}
+ 	}
+diff --git a/src/Kernel/xnu/pexpert/i386/pe_kprintf.c b/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
+index 09b59125..e02430ab 100644
+--- a/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
++++ b/src/Kernel/xnu/pexpert/i386/pe_kprintf.c
+@@ -39,6 +39,15 @@
+ #include <machine/pal_routines.h>
+ #include <i386/proc_reg.h>
+ #include <os/log_private.h>
++#include <linux64/linux64.h>
++static char linux64_kp_buf[LINUX64_CPU_SLOTS][256];
++static unsigned linux64_kp_len[LINUX64_CPU_SLOTS];
++static void linux64_kp_putc(char c) {
++	unsigned s = linux64_cpu_slot();
++	if (linux64_kp_len[s] < sizeof(linux64_kp_buf[s]) - 1) {
++		linux64_kp_buf[s][linux64_kp_len[s]++] = c;
++	}
++}
+ #include <libkern/section_keywords.h>
+ #include <kern/processor.h>
+ #include <kern/clock.h>
+@@ -157,6 +166,17 @@ kprintf(const char *fmt, ...)
+ 	unsigned int kprintf_lock_grabbed;
+ 	void      *caller = __builtin_return_address(0);
+ 
++	if (linux64_hook) {
++		unsigned s = linux64_cpu_slot();
++		linux64_kp_len[s] = 0;
++		va_start(listp, fmt);
++		_doprnt_log(fmt, &listp, linux64_kp_putc, 16);
++		va_end(listp);
++		linux64_kp_buf[s][linux64_kp_len[s]] = 0;
++		linux64_call2(LINUX64_CALL_KPRINTF, (unsigned long)linux64_kp_buf[s], 0);
++		return;
++	}
++
+ 	if (!disable_serial_output) {
+ 		boolean_t early = FALSE;
+ 		uint64_t gsbase = rdmsr64(MSR_IA32_GS_BASE);
+diff --git a/src/Kernel/xnu/pexpert/i386/pe_serial.c b/src/Kernel/xnu/pexpert/i386/pe_serial.c
+index 8b14b26f..f8f04e7e 100644
+--- a/src/Kernel/xnu/pexpert/i386/pe_serial.c
++++ b/src/Kernel/xnu/pexpert/i386/pe_serial.c
+@@ -34,6 +34,7 @@
+ #include <machine/machine_routines.h>
+ #include <pexpert/protos.h>
+ #include <pexpert/pexpert.h>
++#include <linux64/linux64.h>
+ 
+ struct pe_serial_functions {
+ 	void            (*uart_init) (void);
+@@ -612,6 +613,10 @@ serial_init( void )
+ 	unsigned new_uart_baud_rate = 0;
+ 	unsigned new_comport = 0;
+ 
++	if (linux64_hook) {
++		return 1;
++	}
++
+ 	dbc_enabled = pd_dbc_init();
+ 
+ 	/* Select the legacy UART I/O base (defaults to COM3 above). */
+@@ -652,6 +657,10 @@ serial_init( void )
+ static void
+ uart_putc(char c)
+ {
++	if (linux64_hook) {
++		linux64_call2(LINUX64_CALL_CONSOLE_WRITE, (unsigned long)&c, 1);
++		return;
++	}
+ 	if (dbc_enabled) {
+ 		pd_dbc_putc(c);
+ 	}
+diff --git a/tools/mig/mig.sh b/tools/mig/mig.sh
+index c0bb6bb6..5320584b 100755
+--- a/tools/mig/mig.sh
++++ b/tools/mig/mig.sh
+@@ -77,9 +77,9 @@ if [ -n "${SDKROOT}" ]; then
+ fi
+ 
+ if [ "$UNAME_S" = "Linux" ]; then
+-	xcrunPath="/usr/local/osxcross/bin/xcrun"
++	xcrunPath="/home/kuro/xnulinux/build/toolchain/wrappers/xcrun"
+ else
+-	xcrunPath="/usr/bin/xcrun"
++	xcrunPath="/home/kuro/xnulinux/build/toolchain/wrappers/xcrun"
+ fi
+ 
+ if [ -z "${MIGCC}" ]; then

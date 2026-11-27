@@ -57,8 +57,13 @@ bool XnuCPU::start(IOService *provider)
         return false;
     }
     memcpy(&fPhysical, reg->getBytesNoCopy(), sizeof(fPhysical));
+#if defined(__x86_64__)
+    fLogical = fPhysical;
+    bool boot = (fLogical == 0);
+#else
     fLogical = static_cast<uint32_t>(ml_get_cpu_number(fPhysical));
     bool boot = fLogical == static_cast<uint32_t>(ml_get_boot_cpu_number());
+#endif
     fName = OSSymbol::withCStringNoCopy(boot ? "xnulinux boot CPU" : "xnulinux CPU");
     if (fName == nullptr || !IOCPU::start(provider)) {
         return false;
@@ -94,7 +99,16 @@ bool XnuCPU::start(IOService *provider)
 // asks the host)
 bool XnuCPU::registerProcessor()
 {
-    bool boot = fLogical == static_cast<uint32_t>(ml_get_boot_cpu_number());
+#if defined(__x86_64__)
+    bool boot = (fLogical == 0);
+    if (ml_processor_register(this, fPhysical, &machProcessor, boot, FALSE) != KERN_SUCCESS) {
+        IOLog("XnuCPU: CPU %u (APIC %#x) registration failed\n", fLogical, fPhysical);
+        return false;
+    }
+    registerService();
+    IOLog("XnuCPU: CPU %u (APIC %#x) registered%s\n", fLogical, fPhysical, boot ? ", boot CPU" : "");
+    return true;
+#else
     ml_processor_info_t info = {};
     info.cpu_id = this;
     info.phys_id = fPhysical;
@@ -112,6 +126,7 @@ bool XnuCPU::registerProcessor()
     registerService();
     IOLog("XnuCPU: CPU %u (MPIDR %#x) registered%s\n", fLogical, fPhysical, boot ? ", boot CPU" : "");
     return true;
+#endif
 }
 
 void XnuCPU::initCPU(bool boot)

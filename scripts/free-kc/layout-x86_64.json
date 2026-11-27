@@ -1,0 +1,24 @@
+{
+ "comment": "x86_64 MH_FILESET kernel collection layout for xnulinux (base 0xffffff8000010000, kernel_header 0x1f0000 -> kernel __TEXT at 0xffffff8000200000).",
+ "base": "0xffffff8000010000",
+ "cputype": "0x01000007",
+ "cpusubtype": "0x3",
+ "has_unixthread": false,
+ "segments": [
+  ["__TEXT", "0x0", "0x4000", 1, null],
+  ["__HIB", "0xf0000", "0x100000", 7, null],
+  ["__KTEXT", "0x1f0000", "0xa00000", 5, null],
+  ["__KDATA", "0xbf0000", "0x2da000", 3, null],
+  ["__KDATA_CONST", "0xeca000", "0xd4000", 1, null],
+  ["__KKLD", "0xf9e000", "0x52000", 7, null],
+  ["__PRELINK_TEXT", "0xff0000", "0x400000", 1, "__text"],
+  ["__TEXT_EXEC", "0x13f0000", "0x800000", 5, null],
+  ["__DATA_CONST", "0x1bf0000", "0x400000", 3, null],
+  ["__DATA", "0x1ff0000", "0x400000", 3, null],
+  ["__PRELINK_INFO", "0x23f0000", "0x200000", 3, "__info"],
+  ["__LINKEDIT", "0x25f0000", "0x300000", 1, null]
+ ],
+ "kernel_header": "0x1f0000",
+ "kernel_linkinfo": ["0x25f0000", "0x50000"],
+ "kernel_linkedit": "0x2680000"
+}

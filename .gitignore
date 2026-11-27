@@ -1,0 +1,27 @@
+# Build outputs & kernel module artifacts
+build/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.mod*
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+.analysis/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local images & binaries
+*.bin
+*.img
+*.dmg
+gpu/xnu-drm/xnudrmd
+gpu/xnu-drm/test/virgl_smoke
+
+# Editor metadata
+.vscode/

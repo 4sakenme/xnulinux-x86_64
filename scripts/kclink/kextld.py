@@ -8,7 +8,8 @@ goes to, `link()` resolves and returns the bytes of each segment, its load comma
 import struct
 import uuid
 
-from macho import (HEADER, MH_MAGIC_64, MH_OBJECT, MH_KEXT_BUNDLE, CPU_TYPE_ARM64, LC_SEGMENT_64, LC_SYMTAB, LC_UUID,
+from macho import (HEADER, MH_MAGIC_64, MH_OBJECT, MH_KEXT_BUNDLE, CPU_TYPE_ARM64, CPU_TYPE_X86_64,
+                   CPU_SUBTYPE_X86_64_ALL, LC_SEGMENT_64, LC_SYMTAB, LC_UUID,
                    N_STAB, N_PEXT, N_TYPE, N_EXT, N_UNDF, N_ABS, N_SECT, NLIST, Fixup, Image, Section, Segment,
                    align, name16)
 
@@ -24,6 +25,8 @@ PLACEMENT = {
     ('__TEXT', '__ustring'): ('__TEXT', '__ustring'),
     ('__DATA', '__const'): ('__DATA_CONST', '__const'),
     ('__DATA_CONST', '__const'): ('__DATA_CONST', '__const'),
+    ('__DATA_CONST', '__cfstring'): ('__DATA_CONST', '__cfstring'),
+    ('__TEXT', '__const_coal'): ('__TEXT', '__const'),
     ('__DATA', '__kalloc_type'): ('__DATA_CONST', '__kalloc_type'),
     ('__DATA_CONST', '__kalloc_type'): ('__DATA_CONST', '__kalloc_type'),
     ('__DATA', '__kalloc_var'): ('__DATA_CONST', '__kalloc_var'),
@@ -46,6 +49,10 @@ ZEROFILL = {'__bss', '__common'}
 # arm64 relocation types
 UNSIGNED, SUBTRACTOR, BRANCH26, PAGE21, PAGEOFF12, GOT_LOAD_PAGE21, GOT_LOAD_PAGEOFF12, POINTER_TO_GOT = range(8)
 ADDEND, AUTHENTICATED_POINTER = 10, 11
+
+# x86_64 relocation types
+X86_64_UNSIGNED, X86_64_SIGNED, X86_64_BRANCH, X86_64_GOT_LOAD, X86_64_GOT, X86_64_SUBTRACTOR, \
+    X86_64_SIGNED_1, X86_64_SIGNED_2, X86_64_SIGNED_4 = range(9)
 
 # kmod_info_t (<mach/kmod.h>, 4-byte packed): next, info_version, id, name[64], version[64], reference_count,
 # reference_list, address, size, hdr_size, start, stop
@@ -76,8 +83,8 @@ class Obj:
         self.path = path
         self.buf = open(path, 'rb').read()
         self.img = Image(self.buf)
-        if self.img.filetype != MH_OBJECT or self.img.cputype != CPU_TYPE_ARM64:
-            raise LinkError(f'{path}: not an arm64 object')
+        if self.img.filetype != MH_OBJECT or self.img.cputype not in (CPU_TYPE_ARM64, CPU_TYPE_X86_64):
+            raise LinkError(f'{path}: not an arm64 or x86_64 object')
         self.sects = self.img.sections()       # input sections, 1-based in nlist n_sect
         self.syms = self.img.symbols()
         self.where = {}                         # input section index -> (OutSection, offset)
@@ -89,6 +96,7 @@ class Kext:
     def __init__(self, spec, objects):
         self.spec = spec
         self.objs = [Obj(p) for p in objects]
+        self.cputype = self.objs[0].img.cputype if self.objs else CPU_TYPE_ARM64
         self.out = {}                           # (seg, sect) -> OutSection, in creation order
         self.globals = {}                       # name -> (OutSection, offset) of defined external symbols
         self.got = {}                           # symbol name -> index in __got
@@ -144,10 +152,11 @@ class Kext:
                     continue
                 self.globals.setdefault(n, where)
         # a GOT entry for every symbol the code loads through one
+        got_types = (X86_64_GOT_LOAD, X86_64_GOT) if self.cputype == CPU_TYPE_X86_64 else (GOT_LOAD_PAGE21, GOT_LOAD_PAGEOFF12, POINTER_TO_GOT)
         for o in self.objs:
             for s in o.sects:
                 for r in self.relocs(o, s):
-                    if r[1] in (GOT_LOAD_PAGE21, GOT_LOAD_PAGEOFF12, POINTER_TO_GOT):
+                    if r[1] in got_types:
                         if not r[3]:
                             raise LinkError(f'{o.path}: GOT load of a section, not a symbol')
                         name = o.syms[r[2]][0]
@@ -249,7 +258,90 @@ class Kext:
                 if not s.zerofill:
                     out.data[off:off + s.size] = o.buf[s.offset:s.offset + s.size]
                 addend = 0
+                sub = None
                 for raddr, typ, num, ext, length, pcrel in self.relocs(o, s):
+                    if self.cputype == CPU_TYPE_X86_64:
+                        pos = off + raddr
+                        place = out.addr + pos
+                        if ext:
+                            name = o.syms[num][0]
+                            target = sym_addr(o, num)
+                        else:
+                            name, target = None, None
+                        if typ == X86_64_SUBTRACTOR:
+                            if ext and target is None:
+                                unresolved.add(name)
+                                sub = (raddr, 0)
+                            elif not ext:
+                                ts = o.sects[num - 1]
+                                tout, toff = o.where[num - 1]
+                                sub = (raddr, tout.addr + toff)
+                            else:
+                                sub = (raddr, target)
+                            continue
+                        if typ == X86_64_UNSIGNED:
+                            if sub is not None and sub[0] == raddr:
+                                sub_val = sub[1]
+                                sub = None
+                                if length == 3:
+                                    raw = struct.unpack_from('<q', out.data, pos)[0]
+                                    if ext and target is None:
+                                        unresolved.add(name)
+                                        continue
+                                    val = (target if ext else o.where[num - 1][0].addr + o.where[num - 1][1]) - sub_val + raw
+                                    struct.pack_into('<Q', out.data, pos, val & 0xffffffffffffffff)
+                                elif length == 2:
+                                    raw = struct.unpack_from('<i', out.data, pos)[0]
+                                    if ext and target is None:
+                                        unresolved.add(name)
+                                        continue
+                                    val = (target if ext else o.where[num - 1][0].addr + o.where[num - 1][1]) - sub_val + raw
+                                    struct.pack_into('<i', out.data, pos, val)
+                                else:
+                                    raise LinkError(f'{o.path}: subtractor length {length} at {s.sectname}+{raddr:#x}')
+                                continue
+                            if length != 3:
+                                raise LinkError(f'{o.path}: {8 << (length - 1)}-bit pointer at {s.sectname}+{raddr:#x}')
+                            raw = struct.unpack_from('<Q', out.data, pos)[0]
+                            f = Fixup(0)
+                            if ext and target is None:
+                                pending.append((place, name, f, raw))
+                                struct.pack_into('<Q', out.data, pos, 0)
+                                continue
+                            if target is None:
+                                ts = o.sects[num - 1]
+                                tout, toff = o.where[num - 1]
+                                target, add = tout.addr + toff + (raw - ts.addr), 0
+                            else:
+                                add = raw
+                            f.target = (target + add) & 0xffffffffffffffff
+                            struct.pack_into('<Q', out.data, pos, 0)
+                            fixups[place] = f
+                            continue
+                        if typ in (X86_64_SIGNED, X86_64_BRANCH, X86_64_GOT_LOAD, X86_64_GOT,
+                                   X86_64_SIGNED_1, X86_64_SIGNED_2, X86_64_SIGNED_4):
+                            extra = {X86_64_SIGNED_1: 1, X86_64_SIGNED_2: 2, X86_64_SIGNED_4: 4}.get(typ, 0)
+                            raw = struct.unpack_from('<i', out.data, pos)[0]
+                            if typ in (X86_64_GOT_LOAD, X86_64_GOT):
+                                if not ext:
+                                    raise LinkError(f'{o.path}: non-external GOT reloc at {s.sectname}+{raddr:#x}')
+                                delta = self.got_addr(name) + raw - (place + 4)
+                            elif ext:
+                                if target is None:
+                                    unresolved.add(name)
+                                    continue
+                                delta = target + raw - (place + 4)
+                            else:
+                                target_obj_va = s.addr + raddr + 4 + extra + raw
+                                ts = o.sects[num - 1]
+                                tout, toff = o.where[num - 1]
+                                t = tout.addr + toff + (target_obj_va - ts.addr)
+                                delta = t - (place + 4 + extra)
+                            if not -(1 << 31) <= delta < (1 << 31):
+                                raise LinkError(f'{o.path}: rel32 to {name or s.sectname} out of range ({delta:#x})')
+                            struct.pack_into('<i', out.data, pos, delta)
+                            continue
+                        raise LinkError(f'{o.path}: x86_64 relocation type {typ} at {s.sectname}+{raddr:#x}')
                     if typ == ADDEND:
                         addend = num - (1 << 24) if num & (1 << 23) else num
                         continue
@@ -328,8 +420,12 @@ class Kext:
         k = data.data
         struct.pack_into('<QIi64s64si', k, 0, 0, 1, -1, sp['bundle'].encode(), sp['version'].encode(), -1)
         struct.pack_into('<QQQQ', k, KMOD_ADDRESS, text['addr'], text['size'], 0, 0)
-        fixups[data.addr + KMOD_START] = Fixup(ext_addr(sp['start']), 0, KMOD_FUNC_DIV, 0)
-        fixups[data.addr + KMOD_STOP] = Fixup(ext_addr(sp['stop']), 0, KMOD_FUNC_DIV, 0)
+        if self.cputype == CPU_TYPE_X86_64:
+            fixups[data.addr + KMOD_START] = Fixup(ext_addr(sp['start']))
+            fixups[data.addr + KMOD_STOP] = Fixup(ext_addr(sp['stop']))
+        else:
+            fixups[data.addr + KMOD_START] = Fixup(ext_addr(sp['start']), 0, KMOD_FUNC_DIV, 0)
+            fixups[data.addr + KMOD_STOP] = Fixup(ext_addr(sp['stop']), 0, KMOD_FUNC_DIV, 0)
         if unresolved:
             raise LinkError(f'{sp["bundle"]}: unresolved symbols: {" ".join(sorted(unresolved))}')
         # every named symbol, for symbolizing
@@ -382,7 +478,8 @@ class Kext:
         cmds.append(struct.pack('<IIIIII', LC_SYMTAB, 24, le_off, 0, le_off, 0))
         cmds.append(struct.pack('<II', LC_UUID, 24) + self.uuid())
         body = b''.join(cmds)
-        hdr = HEADER.pack(MH_MAGIC_64, CPU_TYPE_ARM64, 0xc0000002, MH_KEXT_BUNDLE, len(cmds), len(body), MH_FLAGS, 0)
+        sub = CPU_SUBTYPE_X86_64_ALL if self.cputype == CPU_TYPE_X86_64 else 0xc0000002
+        hdr = HEADER.pack(MH_MAGIC_64, self.cputype, sub, MH_KEXT_BUNDLE, len(cmds), len(body), MH_FLAGS, 0)
         if len(hdr) + len(body) > HEADER_RESERVE:
             raise LinkError(f'{self.spec["bundle"]}: load commands do not fit in {HEADER_RESERVE:#x} bytes')
         return hdr + body

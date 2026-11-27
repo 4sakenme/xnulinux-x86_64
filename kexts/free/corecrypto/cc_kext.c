@@ -248,9 +248,11 @@ static struct crypto_functions functions = {
 };
 
 /* the kernel PRNG: the host's generator; nothing to seed, nothing per CPU */
+#ifndef CCKPRNG_MAX_REQUEST_SIZE
 struct cckprng_ctx {
 	int unused;
 };
+#endif
 static struct cckprng_ctx kprng_ctx;
 
 static void

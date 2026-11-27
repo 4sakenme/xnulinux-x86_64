@@ -1,0 +1,38 @@
+# xnulinux x86_64 Support (`feat/x86_64-support`)
+
+Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linux `x86_64` via `fki.ko` (`GPL-2.0-only`) and `xnu.ko` (`APSL-2.0`), with isolated QEMU/KVM testing.
+
+## Milestones Achieved
+
+1. **M1.1 & M1.2 — Linux Ring-0 Host Layer & Shadow IDT**
+   - Multi-architecture split: `fki-ko/arch/{arm64,x86_64}` and `xnu-ko/arch/{arm64,x86_64}` while keeping `xnu.ko` imports strictly limited to `fki_*` and Linux module ABI (`make -C xnu-ko check-imports`).
+   - Shadow IDT (`fki_idt_x86_64.S`) wrapping vectors `0..31` with `MSR_GS_BASE` save/restore via `wrmsr` (never `swapgs` in Ring 0) and `PML4[511]` / `PML4[480]` kernel & physmap windows.
+
+2. **M1.3 — Real PureDarwin XNU `x86_64` Boot (`bsd_init`)**
+   - Built `build/kernel-x86_64.macho` from PureDarwin XNU (`xnu-12377.121.6`) with `xnu-patches/x86_64/0001-x86_64-linux64-machine-layer.patch` using `clang`/`ld64.lld` + `mig` on Arch Linux.
+   - Booted through `i386_init()`, `pmap_startup()`, `machine_startup()`, `kernel_bootstrap()`, and `bsd_init()` inside QEMU/KVM.
+
+3. **M2 — Zero-Apple-Binary Kernel Collection, All 6 Bridge Kexts & Ring-3 `/sbin/launchd`**
+   - Extended `scripts/kclink/` (`macho.py`, `kextld.py`, `kclink.py`) and `scripts/free-kc/` (`layout-x86_64.json`, `mk-template.py`, `kcc.py`, `genspec.py`) to link `x86_64` `MH_FILESET` collections (`build/kc-x86_64.bin`).
+   - Ported and compiled 5 open-source Apple/PureDarwin families (`IOStorageFamily`, `HFSEncodings`/`hfs`, `IONetworkingFamily`, `IOHIDFamily`, `IOGraphicsFamily`) alongside `corecrypto` (mbedTLS), `amfi`, and `pthread`.
+   - Compiled and linked all 6 bridge kexts (`XnuCPU`, `XnuDisk`, `XnuDrm`, `XnuEthernet`, `XnuInput`, `XnuDisplay`) with **`0 problem slots`** in `kclink` vtable verification.
+   - Implemented Ring-3 `IRETQ` / `SYSCALL` transition (`fki_x86_run_user` + `linux64_x86_return_to_user`), mounted an HFS+ root disk (`build/puredarwin-x86_64.img`), and executed `/sbin/launchd` (`tests/x86_64/pd_launchd_smoke.c`) in Ring 3 printing to `/dev/console` and halting cleanly via `SYS_reboot(RB_HALT)`.
+
+## Build & QEMU/KVM Verification
+
+> **Safety Note:** Never load `fki.ko` or `xnu.ko` on the host machine. All module tests run inside an isolated QEMU/KVM guest via `scripts/x86_64/run-kvm-test.sh`.
+
+```bash
+# 1. Build Mach-O toolchain (ld64/mig wrappers) & XNU x86_64 kernel
+bash scripts/x86_64/build-xnu-x86_64.sh
+
+# 2. Build open-source Kernel Collection + all 6 bridge kexts
+bash scripts/x86_64/build-kc-x86_64.sh
+
+# 3. Build minimal HFS+ root disk with Ring-3 /sbin/launchd smoke binary
+bash scripts/x86_64/mk-puredarwin-disk-x86_64.sh
+
+# 4. Verify xnu.ko symbol imports & boot in QEMU/KVM
+make -C xnu-ko check-imports
+KERNEL_IMAGE=build/kc-x86_64.bin DISK_IMAGE=build/puredarwin-x86_64.img bash scripts/x86_64/run-kvm-test.sh
+```

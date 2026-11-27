@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: APSL-2.0
 /* World switch between Linux and the hosted XNU (see world.S for the layout). */
 #pragma once
-#include "../fki-ko/fki.h"
+#include "../../../fki-ko/fki.h"
 struct xnu_world {
 	unsigned long long linux_regs[14];	/* 0: x19..x28, x29, x30, sp, irq cookie */
 	unsigned long long xnu_regs[13];	/* 112: x19..x28, x29, x30, sp */

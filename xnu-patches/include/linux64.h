@@ -29,19 +29,16 @@
 extern "C" {
 #endif
 
-/*
- * xnu.ko's entry point (0: not hosted), EL0-host flag (1: hosted kernel runs at EL0) and the slide it applied.
- * TPIDR_EL1 is Linux's per-CPU base (or inaccessible at EL0): XNU's kernel keeps its thread pointer in TPIDR_EL0
- * (per CPU), and user space gets its own TLS registers on each return to EL0.
- */
 extern unsigned long linux64_hook;
 extern unsigned long linux64_slide;
 extern unsigned int linux64_el0;
 extern unsigned int linux64_el0_caps;
+
 /* This CPU's slot in the per-CPU arrays: valid before XNU knows its cpu number */
 static inline unsigned
 linux64_cpu_slot(void)
 {
+#ifdef __aarch64__
 	if (linux64_el0) {
 		unsigned long id;
 
@@ -52,6 +49,12 @@ linux64_cpu_slot(void)
 
 	__asm__ volatile ("mrs %0, MPIDR_EL1" : "=r"(mpidr));
 	return LINUX64_CPU_SLOT(mpidr);
+#elif defined(__x86_64__)
+	unsigned int lo, hi, aux;
+
+	__asm__ volatile ("rdtscp" : "=a"(lo), "=d"(hi), "=c"(aux));
+	return (unsigned)(aux & (LINUX64_CPU_SLOTS - 1));
+#endif
 }
 
 /* Each CPU's interrupt-enable state: hardware interrupts stay masked while XNU runs; this flag is the virtual one */
@@ -66,10 +69,11 @@ extern unsigned long linux64_dbg[LINUX64_NCOUNTERS];
 static inline unsigned long
 linux64_call2(enum linux64_call call, unsigned long a1, unsigned long a2)
 {
+	linux64_dbg[LINUX64_CTR_LAST_CALL] = (unsigned long)call;
+#ifdef __aarch64__
 	register unsigned long x0 __asm__("x0") = (unsigned long)call;
 	register unsigned long x1 __asm__("x1") = a1;
 	register unsigned long x2 __asm__("x2") = a2;
-	linux64_dbg[LINUX64_CTR_LAST_CALL] = (unsigned long)call;
 	if (linux64_hook) {
 		/* a plain blr: the hook is host code, not an XNU function pointer (no pointer authentication) */
 		__asm__ volatile ("blr %3"
@@ -79,6 +83,13 @@ linux64_call2(enum linux64_call call, unsigned long a1, unsigned long a2)
 		    "x30", "cc", "memory");
 	}
 	return x0;
+#elif defined(__x86_64__)
+	if (linux64_hook) {
+		typedef unsigned long (*linux64_hook_fn)(unsigned long, unsigned long, unsigned long);
+		return ((linux64_hook_fn)linux64_hook)((unsigned long)call, a1, a2);
+	}
+	return (unsigned long)call;
+#endif
 }
 
 static inline unsigned long
@@ -116,9 +127,9 @@ linux64_count(enum linux64_counter c)
 	linux64_dbg[c]++;
 }
 
-/* osfmk/arm/arm_init.c */
+/* osfmk/arm/arm_init.c or osfmk/i386/i386_init.c */
 void linux64_assert_report(const char *file, int line, const char *expr);
-/* osfmk/arm/machine_routines_common.c: IPIs. With XNU's interrupts off: take this CPU's pending IPI, if any */
+/* osfmk/arm/machine_routines_common.c or osfmk/i386/machine_routines.c */
 void linux64_ipi_take(void);
 /* signal a CPU (kexts/XnuCPU's IOCPU::signalCPU): its logical number */
 void linux64_cpu_signal(unsigned int cpu);
@@ -131,10 +142,16 @@ struct thread;
 void linux64_el0_fpu_switch_out(struct thread *old);
 void linux64_el0_fpu_flush(struct thread *thread);
 void linux64_el0_fpu_invalidate(struct thread *thread);
-/* osfmk/arm/machine_routines_common.c: in a spin-wait, let the host take this CPU now and then (see arm/locks.h) */
+/* osfmk/arm/machine_routines_common.c: in a spin-wait, let the host take this CPU now and then */
 void linux64_spin_relax(void);
 /* osfmk/kern/sched_prim.c: every thread's state and saved frames to the host log (on the host's request) */
 void linux64_dump_threads(void);
+
+#ifdef __x86_64__
+/* Hosted x86_64 MSR_GS_BASE / CR3 / physmap helpers */
+void linux64_x86_gs_write(unsigned long gs);
+void linux64_x86_cr3_write(unsigned long cr3);
+#endif
 
 #ifdef __cplusplus
 }

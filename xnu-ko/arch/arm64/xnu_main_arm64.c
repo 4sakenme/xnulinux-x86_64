@@ -9,12 +9,12 @@
  *        module through linux64_hook (the interface: linux64_abi.h).
  */
 #include <linux/module.h>
-#include "../fki-ko/fki.h"
+#include "../../../fki-ko/fki.h"
 #include "xrt.h"
 #include "macho.h"
 #include "adt.h"
 #include "world.h"
-#include "../xnu-patches/include/linux64_abi.h"
+#include "../../../xnu-patches/include/linux64_abi.h"
 
 static char *image = "xnu/kernel.macho";
 module_param(image, charp, 0444);

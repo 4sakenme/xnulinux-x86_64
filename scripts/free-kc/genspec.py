@@ -22,11 +22,16 @@ KEXTS = {   # name: (Info.plist below SRC, bundle id when the plist leaves it to
     'IOStorageFamily': ('pd/src/Kernel/Extensions/IOStorageFamily/Info.plist', None, None, None, ['osmalloc']),
     'HFSEncodings': ('pd/src/Kernel/Extensions/HFSEncodings/Info.plist', None, None, None, []),
     'hfs': ('pd/src/Kernel/Extensions/hfs/Info.plist', None, None, None, ['loadtag']),
+    # Apple's open-source IONetworkingFamily (fetched by scripts/x86_64/build-kc-x86_64.sh); its plist leaves the id to the build
+    'IONetworkingFamily': ('net/Info.plist', 'com.apple.iokit.IONetworkingFamily', None, None, ['osmalloc']),
+    'IOHIDFamily': ('pd/src/Kernel/Extensions/IOHIDFamily/Info.plist', 'com.apple.iokit.IOHIDFamily', None, None, ['osmalloc', 'dso-handle']),
+    'IOGraphicsFamily': ('pd/src/Kernel/Extensions/IOGraphicsFamily/Info.plist', 'com.apple.iokit.IOGraphicsFamily', '_IOGraphicsFamilyModuleStart', '_native_kext_stop', ['kmod-start', 'osmalloc', 'iographics-pci-stub']),
 }
 for name in sys.argv[4:]:
     plist, bundle, start, stop, compat = KEXTS[name]
     info = plistlib.load(open(SRC / plist, 'rb'))
-    info.setdefault('CFBundleIdentifier', bundle)
+    if bundle and not str(info.get('CFBundleIdentifier', '')).startswith('com.'):   # left to the build ($(PRODUCT_BUNDLE_IDENTIFIER))
+        info['CFBundleIdentifier'] = bundle
     objects = json.loads((O / name / 'objects.json').read_text())
     for c in compat:
         objects += json.loads((O / 'compat' / c / 'objects.json').read_text())
@@ -38,7 +43,8 @@ for name in sys.argv[4:]:
             # kclink gives a native kext OSBundleCompatibleVersion 1.0.0, which must not exceed its version (pthread's 1.0.0d1)
             'version': str(info.get('CFBundleVersion', '1.0')).split('d')[0],
             'objects': str(O / name / 'objects-kc.json'), 'start': start, 'stop': stop,
-            'libraries': info.get('OSBundleLibraries', {}), 'personalities': info.get('IOKitPersonalities', {}),
+            'libraries': {k: v for k, v in info.get('OSBundleLibraries', {}).items() if k != 'com.apple.iokit.IOPCIFamily'},
+            'personalities': info.get('IOKitPersonalities', {}),
             'plist': {'AppleKernelExternalComponent': True} if info['CFBundleIdentifier'].startswith('com.apple.kec.') else {}}
     (OUT / f'{name}.json').write_text(json.dumps(spec, indent=1, default=str) + '\n')
     print(f'{name}: {spec["bundle"]}, {len(objects)} objects, {len(spec["personalities"])} personalities')

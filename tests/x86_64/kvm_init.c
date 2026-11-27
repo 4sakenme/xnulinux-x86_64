@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Minimal static /init for the QEMU/KVM M1.1 + M1.2 smoke tests.
+ * Mounts proc/sysfs, loads fki.ko, tests xnu.ko mode=1 and mode=2,
+ * dumps kernel dmesg lines prefixed with fki:/xnu:/darwin, unloads cleanly,
+ * and powers off QEMU.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/klog.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int insmod_file(const char *path, const char *params)
+{
+	int fd = open(path, O_RDONLY);
+	int r;
+
+	if (fd < 0) {
+		printf("open(%s) failed: %s\n", path, strerror(errno));
+		return -1;
+	}
+	r = (int)syscall(SYS_finit_module, fd, params, 0);
+	if (r < 0)
+		printf("finit_module(%s, \"%s\") failed: %s\n", path, params, strerror(errno));
+	close(fd);
+	return r;
+}
+
+static int rmmod_name(const char *name)
+{
+	int r = (int)syscall(SYS_delete_module, name, 0);
+
+	if (r < 0)
+		printf("delete_module(%s) failed: %s\n", name, strerror(errno));
+	return r;
+}
+
+static void dump_dmesg(void)
+{
+	static char buf[256 * 1024];
+	int n = klogctl(3 /* SYSLOG_ACTION_READ_ALL */, buf, sizeof(buf) - 1);
+
+	if (n < 0) {
+		printf("klogctl failed: %s\n", strerror(errno));
+		return;
+	}
+	buf[n] = '\0';
+	char *p = buf;
+	while (*p) {
+		char *nl = strchr(p, '\n');
+		if (nl)
+			*nl = '\0';
+		if (strstr(p, "fki:") || strstr(p, "xnu:") || strstr(p, "xnu]") ||
+		    strstr(p, "darwin console:") ||
+		    strstr(p, "BUG:") || strstr(p, "Oops") || strstr(p, "panic"))
+			printf("%s\n", p);
+		if (!nl)
+			break;
+		p = nl + 1;
+	}
+}
+
+int main(void)
+{
+	mkdir("/proc", 0555);
+	mkdir("/sys", 0555);
+	mkdir("/dev", 0755);
+	mount("proc", "/proc", "proc", 0, NULL);
+	mount("sysfs", "/sys", "sysfs", 0, NULL);
+	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+
+	printf("=== KVM-INIT: loading /fki.ko ===\n");
+	fflush(stdout);
+	if (insmod_file("/fki.ko", "carve_base=0x140000000 carve_mb=1024") < 0)
+		printf("FKI_INSMOD_FAILED\n");
+
+	printf("=== KVM-INIT: loading /xnu.ko (mode=1) ===\n");
+	fflush(stdout);
+	if (insmod_file("/xnu.ko", "mode=1 image=xnu/kernel-x86_64.macho") < 0)
+		printf("XNU_M1_INSMOD_FAILED\n");
+	rmmod_name("xnu");
+
+	printf("=== KVM-INIT: loading /xnu.ko (mode=2) ===\n");
+	fflush(stdout);
+	const char *m2_args = access("/disk.img", F_OK) == 0
+		? "mode=2 ram_mb=256 idle_max=500 disk=/disk.img bootargs=\"-v serial=3 debug=0x8 rd=disk0s1\" image=xnu/kernel-m12.macho"
+		: "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho";
+	if (insmod_file("/xnu.ko", m2_args) < 0)
+		printf("XNU_M2_INSMOD_FAILED\n");
+
+	printf("=== KVM-INIT: dmesg (fki/xnu) ===\n");
+	fflush(stdout);
+	dump_dmesg();
+
+	printf("=== KVM-INIT: unloading modules ===\n");
+	fflush(stdout);
+	if (rmmod_name("xnu") < 0)
+		printf("XNU_RMMOD_FAILED\n");
+	if (rmmod_name("fki") < 0)
+		printf("FKI_RMMOD_FAILED\n");
+
+	printf("=== KVM-INIT: DONE ===\n");
+	fflush(stdout);
+	sync();
+	reboot(RB_POWER_OFF);
+	return 0;
+}

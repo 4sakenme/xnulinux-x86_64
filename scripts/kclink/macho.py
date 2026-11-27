@@ -9,6 +9,8 @@ import struct
 MH_MAGIC_64 = 0xfeedfacf
 MH_OBJECT, MH_EXECUTE, MH_KEXT_BUNDLE, MH_FILESET = 0x1, 0x2, 0xb, 0xc
 CPU_TYPE_ARM64 = 0x0100000c
+CPU_TYPE_X86_64 = 0x01000007
+CPU_SUBTYPE_X86_64_ALL = 3
 LC_SYMTAB, LC_UNIXTHREAD, LC_DYSYMTAB, LC_SEGMENT_64, LC_UUID = 0x2, 0x5, 0xb, 0x19, 0x1b
 LC_SEGMENT_SPLIT_INFO, LC_FUNCTION_STARTS, LC_DATA_IN_CODE = 0x1e, 0x26, 0x29
 LC_DYLD_CHAINED_FIXUPS, LC_FILESET_ENTRY = 0x80000034, 0x80000035
@@ -148,9 +150,11 @@ class Image:
                 if not t & N_STAB and t & N_EXT and (t & N_TYPE) in (N_SECT, N_ABS)}
 
 
-# Chained fixups of a kernel collection: DYLD_CHAINED_PTR_64_KERNEL_CACHE, 4-byte stride
+# Chained fixups of a kernel collection: DYLD_CHAINED_PTR_64_KERNEL_CACHE (4-byte stride) or
+# DYLD_CHAINED_PTR_X86_64_KERNEL_CACHE (1-byte stride)
 #   target:30 (offset from the collection's header)  cacheLevel:2  diversity:16  addrDiv:1  key:2  next:12  isAuth:1
 PTR_64_KERNEL_CACHE = 8
+PTR_X86_64_KERNEL_CACHE = 11
 KC_PAGE = 0x4000
 
 
@@ -223,15 +227,16 @@ def kc_read_fixups(buf, header_va, top_segments):
     return out
 
 
-def kc_write_fixups(out, header_va, top_segments, fixups):
+def kc_write_fixups(out, header_va, top_segments, fixups, page_size=KC_PAGE, ptr_format=PTR_64_KERNEL_CACHE):
     """Writes every pointer of `fixups` ({offset: Fixup}) into `out` (the collection's bytes, file offset == offset from
-    the header) as DYLD_CHAINED_PTR_64_KERNEL_CACHE chains, and returns the LC_DYLD_CHAINED_FIXUPS payload.
+    the header) as kernel-cache chained fixups, and returns the LC_DYLD_CHAINED_FIXUPS payload.
     `top_segments`: the collection's segments in load-command order, [(name, offset, size)]."""
+    stride = 1 if ptr_format == PTR_X86_64_KERNEL_CACHE else 4
     per_seg = [[] for _ in top_segments]
     locs = sorted(fixups)
     si = 0
     for loc in locs:
-        if loc & 3:
+        if stride > 1 and (loc & (stride - 1)):
             raise ValueError(f'misaligned pointer at {loc:#x}')
         while si < len(top_segments) and loc >= top_segments[si][1] + top_segments[si][2]:
             si += 1
@@ -243,18 +248,18 @@ def kc_write_fixups(out, header_va, top_segments, fixups):
         if not seglocs:
             seg_infos.append(None)
             continue
-        page_count = (seg_size + KC_PAGE - 1) // KC_PAGE
+        page_count = (seg_size + page_size - 1) // page_size
         starts = [0xffff] * page_count
         for j, loc in enumerate(seglocs):
-            page = (loc - seg_off) // KC_PAGE
+            page = (loc - seg_off) // page_size
             if starts[page] == 0xffff:
-                starts[page] = (loc - seg_off) % KC_PAGE
+                starts[page] = (loc - seg_off) % page_size
             nxt = 0
-            if j + 1 < len(seglocs) and (seglocs[j + 1] - seg_off) // KC_PAGE == page:
-                nxt = (seglocs[j + 1] - loc) // 4
+            if j + 1 < len(seglocs) and (seglocs[j + 1] - seg_off) // page_size == page:
+                nxt = (seglocs[j + 1] - loc) // stride
             f = fixups[loc]
             struct.pack_into('<Q', out, loc, kc_encode(f.target - header_va, f.key, f.div, f.addr_div, nxt))
-        seg_infos.append(struct.pack('<IHHQIH', 22 + 2 * page_count, KC_PAGE, PTR_64_KERNEL_CACHE, seg_off, 0,
+        seg_infos.append(struct.pack('<IHHQIH', 22 + 2 * page_count, page_size, ptr_format, seg_off, 0,
                                      page_count) + struct.pack(f'<{page_count}H', *starts))
     # dyld_chained_fixups_header, dyld_chained_starts_in_image, dyld_chained_starts_in_segment (8-byte aligned)
     image = bytearray(struct.pack('<I', len(top_segments)) + b'\0' * 4 * len(top_segments))
@@ -304,4 +309,28 @@ def threaded_rebases(img):
             if not delta:
                 break
             va += delta * stride
+    return out
+
+
+def local_reloc_fixups(img):
+    """{address: Fixup} of an x86_64 kernel linked with LC_DYSYMTAB local relocations (64-bit entries only)."""
+    out = {}
+    if not img.dysymtab:
+        return out
+    locoff, nloc = img.dysymtab[16], img.dysymtab[17]
+    if not nloc:
+        return out
+    first_rw = next((s for s in img.segments if s.initprot & 2), None)
+    if first_rw is None:
+        return out
+    base_va = first_rw.vmaddr
+    for i in range(nloc):
+        addr, info = struct.unpack_from('<iI', img.buf, locoff + 8 * i)
+        if ((info >> 25) & 3) != 3:
+            continue
+        va = base_va + addr
+        off = img.va_to_off(va)
+        if off is not None:
+            val = struct.unpack_from('<Q', img.buf, off)[0]
+            out[va] = Fixup(val)
     return out

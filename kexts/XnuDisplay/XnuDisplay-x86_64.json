@@ -1,0 +1,35 @@
+{
+  "name": "XnuDisplay",
+  "bundle": "org.xnulinux.driver.XnuDisplay",
+  "version": "1.0.0",
+  "objects": "",
+  "start": "_native_kext_start",
+  "stop": "_native_kext_stop",
+  "libraries": {
+    "com.apple.iokit.IOGraphicsFamily": "576.1",
+    "com.apple.kpi.bsd": "18.0.0",
+    "com.apple.kpi.iokit": "18.0.0",
+    "com.apple.kpi.libkern": "18.0.0",
+    "com.apple.kpi.mach": "18.0.0",
+    "com.apple.kpi.unsupported": "18.0.0"
+  },
+  "personalities": {
+    "XnuDisplay": {
+      "CFBundleIdentifier": "org.xnulinux.driver.XnuDisplay",
+      "IOClass": "XnuDisplay",
+      "IOProviderClass": "IOResources",
+      "IOResourceMatch": "IOKit",
+      "IOMatchCategory": "XnuDisplay",
+      "IOProbeScore": 1000
+    }
+  },
+  "vtable": {
+    "class": "XnuDisplay",
+    "base": "IOFramebuffer",
+    "base_kext": "com.apple.iokit.IOGraphicsFamily",
+    "slots": 351,
+    "ignore_slots": [
+      16
+    ]
+  }
+}

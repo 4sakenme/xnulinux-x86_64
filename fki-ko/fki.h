@@ -207,6 +207,28 @@ long fki_file_pwrite(void *file, const void *buf, unsigned long len, fki_u64 off
  * reply (at most max bytes). Returns the reply's length or a negative errno (-ETIMEDOUT: no service answered).
  */
 long fki_hostcall(const void *req, unsigned long len, void *reply, unsigned long max);
+#ifdef __x86_64__
+/* x86_64 world-switch helpers: CR3 (always clears bit 63 NOFLUSH), MSR_GS_BASE, MSR_FS_BASE. */
+fki_u64 fki_x86_cr3_read(void);
+void fki_x86_cr3_write(fki_u64 cr3);
+fki_u64 fki_x86_gs_read(void);
+void fki_x86_gs_write(fki_u64 gs);
+fki_u64 fki_x86_fs_read(void);
+void fki_x86_fs_write(fki_u64 fs);
+int fki_x86_pml4_set(unsigned int idx, fki_u64 desc);
+void fki_x86_pml4_copy_kernel(void *dst_pml4);
+
+struct fki_x86_user_frame {
+	fki_u64 rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;
+	fki_u64 r8, r9, r10, r11, r12, r13, r14, r15;
+	fki_u64 rip, rflags;
+	unsigned int exit_reason;
+	unsigned int vec;
+	fki_u64 err;
+	fki_u64 cr2;
+};
+int fki_x86_run_user(struct fki_x86_user_frame *u);
+#endif
 #ifdef __cplusplus
 }
 #endif

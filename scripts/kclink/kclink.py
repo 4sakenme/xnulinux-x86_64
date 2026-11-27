@@ -33,8 +33,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macho import (HEADER, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB, LC_UNIXTHREAD, LC_UUID, LC_SEGMENT_SPLIT_INFO,  # noqa
                    LC_FUNCTION_STARTS, LC_DATA_IN_CODE, LC_DYLD_CHAINED_FIXUPS, LC_FILESET_ENTRY, MH_FILESET,
+                   CPU_TYPE_X86_64, PTR_64_KERNEL_CACHE, PTR_X86_64_KERNEL_CACHE,
                    N_STAB, N_TYPE, N_SECT, N_EXT, NLIST, KC_PAGE, Fixup, Image, Segment, align, kc_read_fixups,
-                   kc_write_fixups, threaded_rebases)
+                   kc_write_fixups, local_reloc_fixups, threaded_rebases)
 import kextld  # noqa: E402
 
 KERNEL_ID = 'com.apple.kernel'
@@ -43,6 +44,18 @@ MH_DYLIB_IN_CACHE = 0x80000000
 KERNEL_REGION = {'__TEXT': '__PRELINK_TEXT', '__DATA_CONST': '__DATA_CONST', '__LASTDATA_CONST': '__DATA_CONST',
                  '__TEXT_EXEC': '__TEXT_EXEC', '__KLD': '__TEXT_EXEC', '__LAST': '__TEXT_EXEC',
                  '__KLDDATA': '__DATA', '__DATA': '__DATA', '__BOOTDATA': '__DATA', '__LINKINFO': '__LINKEDIT'}
+X86_64_KERNEL_REGION = {
+    '__HIB': '__HIB',
+    '__TEXT': '__KTEXT',
+    '__DATA': '__KDATA',
+    '__DATA_CONST': '__KDATA_CONST',
+    '__KLDDATA': '__KKLD',
+    '__VECTORS': '__KKLD',
+    '__KLD': '__KKLD',
+    '__LASTDATA_CONST': '__KKLD',
+    '__LAST': '__KKLD',
+    '__LINKINFO': '__LINKEDIT',
+}
 KEXT_REGION = {'__TEXT': '__PRELINK_TEXT', '__TEXT_EXEC': '__TEXT_EXEC', '__DATA_CONST': '__DATA_CONST',
                '__DATA': '__DATA', '__LINKINFO': '__LINKEDIT'}
 ADDRESS_KEYS = ('_PrelinkExecutableLoadAddr', '_PrelinkExecutableSourceAddr', '_PrelinkKmodInfo')
@@ -142,6 +155,10 @@ def main():
     base = Image(bbuf)
     if base.filetype != MH_FILESET:
         fail(f'{args.base}: not a kernel collection')
+    is_x86 = (base.cputype == CPU_TYPE_X86_64)
+    page_size = 0x1000 if is_x86 else KC_PAGE
+    ptr_format = PTR_X86_64_KERNEL_CACHE if is_x86 else PTR_64_KERNEL_CACHE
+    kernel_region = X86_64_KERNEL_REGION if (is_x86 or base.segment('__KTEXT') is not None) else KERNEL_REGION
     old_hdr = base.segments[0].vmaddr
     regions = {}                        # name -> [start, end] (offsets from the header)
     for s in base.segments:
@@ -186,7 +203,7 @@ def main():
 
     # the output: the kernel's segments where it was linked, the kept kexts where they were, the native kexts in what
     # is left
-    out = bytearray(align(len(bbuf), KC_PAGE))
+    out = bytearray(align(len(bbuf), page_size))
     holes = {name: Holes(a, b) for name, (a, b) in regions.items()}
     members = {name: [] for name in regions}
 
@@ -202,10 +219,10 @@ def main():
     for s in kernel.segments:
         if s.name == '__LINKEDIT' or not s.vmsize:
             continue
-        if s.name not in KERNEL_REGION:
+        if s.name not in kernel_region:
             fail(f'kernel segment {s.name} has no place in the collection')
-        a, b = kspan.get(KERNEL_REGION[s.name], (1 << 64, 0))
-        kspan[KERNEL_REGION[s.name]] = (min(a, s.vmaddr - hdr), max(b, s.vmaddr - hdr + s.vmsize))
+        a, b = kspan.get(kernel_region[s.name], (1 << 64, 0))
+        kspan[kernel_region[s.name]] = (min(a, s.vmaddr - hdr), max(b, s.vmaddr - hdr + s.vmsize))
     for region, (a, b) in kspan.items():
         claim(region, a, b - a, f'kernel in {region}')
     # kexts' data starts at the kernel's (empty) __PRELINK_DATA segment, where the kernel takes it to start
@@ -228,9 +245,10 @@ def main():
 
     # fixups: the kernel's, the kept kexts', the native kexts'
     fixups = {}
-    for va, f in threaded_rebases(kernel).items():
+    kfix = local_reloc_fixups(kernel) if is_x86 and kernel.section('__TEXT', '__thread_starts') is None else threaded_rebases(kernel)
+    for va, f in kfix.items():
         fixups[va - hdr] = f
-    print(f'kernel: {len(fixups)} threaded pointers ({sum(f.key is not None for f in fixups.values())} signed)')
+    print(f'kernel: {len(fixups)} pointers ({sum(f.key is not None for f in fixups.values())} signed)')
 
     old_ksyms = {}
     for n, t, sc, d, v in old_kernel.symbols():
@@ -340,6 +358,12 @@ def main():
     def base_vtable(spec):
         """The address of the spec's `vtable` superclass's vtable, in the kept kext that has it."""
         vt = spec['vtable']
+        if vt['base_kext'] in (sp['bundle'] for sp, _ in specs):
+            # a native kext linked earlier in this run: its vtable's pointers are in `fixups` by the time this one links
+            name = f'__ZTV{len(vt["base"])}{vt["base"]}'
+            if name not in native_exports:
+                fail(f'{spec["bundle"]}: no vtable {name} in native kext {vt["base_kext"]}')
+            return native_exports[name], vt['slots']
         if vt['base_kext'] not in keep:
             fail(f'{spec["bundle"]}: vtable base kext {vt["base_kext"]} not kept')
         if vt['base_kext'] not in kept_syms:
@@ -478,11 +502,11 @@ def main():
 
     # the collection's segments: BASE's, grown to what is in them; __PRELINK_INFO as large as the prelink info
     pi = regions['__PRELINK_INFO']
-    pi[1] = pi[0] + align(len(plist), KC_PAGE)
+    pi[1] = pi[0] + align(len(plist), page_size)
     for region, ms in members.items():
         if ms and region not in ('__LINKEDIT',):
             regions[region][0] = min(regions[region][0], min(a for a, b, w in ms))
-            regions[region][1] = max(regions[region][1], align(max(b for a, b, w in ms), KC_PAGE))
+            regions[region][1] = max(regions[region][1], align(max(b for a, b, w in ms), page_size))
     order = sorted(regions.items(), key=lambda kv: kv[1][0])
     for (n1, (a1, b1)), (n2, (a2, b2)) in zip(order, order[1:]):
         if a2 < b1:
@@ -518,6 +542,8 @@ def main():
             raw = struct.pack('<IIIIII', LC_SYMTAB, 24, k_symoff, nsyms, k_stroff, strsize)
         elif cmd == LC_DYSYMTAB:
             f = list(struct.unpack_from('<18I', raw, 8))
+            if is_x86:
+                f[16] = f[17] = 0
             if any(f[i] for i in (7, 9, 11, 13, 15, 17)):      # ntoc, nmodtab, nextrefsyms, nindirect, nextrel, nlocrel
                 fail('the kernel has tables of its LC_DYSYMTAB besides symbols, not carried into the collection')
             raw = struct.pack('<II18I', LC_DYSYMTAB, 80, *f)
@@ -530,10 +556,10 @@ def main():
         body + b'\0' * (old_size - len(body))
 
     # chained fixups, then the collection's header
-    blob = kc_write_fixups(out, hdr, top, fixups)
+    blob = kc_write_fixups(out, hdr, top, fixups, page_size=page_size, ptr_format=ptr_format)
     fix_off = len(out)
     out += blob
-    out += b'\0' * (align(len(out), KC_PAGE) - len(out))
+    out += b'\0' * (align(len(out), page_size) - len(out))
     regions['__LINKEDIT'][1] = len(out)
     # every entry's __LINKEDIT: the collection's link-edit data its symbol table is in, to the end of the file
     le_start = min([k_symoff] + [old_entries[n].segment('__LINKEDIT').fileoff for n in kept
@@ -554,6 +580,8 @@ def main():
     for cmd, raw in base.cmds:
         if cmd == LC_UNIXTHREAD:
             raw = kernel.cmd(LC_UNIXTHREAD)
+            if raw is None:
+                continue
         elif cmd == LC_DYLD_CHAINED_FIXUPS:
             raw = struct.pack('<IIII', LC_DYLD_CHAINED_FIXUPS, 16, fix_off, len(blob))
         elif cmd == LC_SEGMENT_64:

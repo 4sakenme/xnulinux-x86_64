@@ -24,6 +24,10 @@ KPI = {'BSDKernel': 'com.apple.kpi.bsd', 'MACFramework': 'com.apple.kpi.dsep', '
 layout = json.loads(Path(sys.argv[1]).read_text())
 xnu, version, output = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
 num = lambda s: int(s, 16)   # noqa: E731
+BASE = num(layout['base']) if 'base' in layout else BASE
+cputype = num(layout['cputype']) if 'cputype' in layout else 0x100000c
+cpusubtype = num(layout['cpusubtype']) if 'cpusubtype' in layout else 0xc0000002
+has_unixthread = layout.get('has_unixthread', True)
 segs = [(name, num(off), num(size), prot, sect) for name, off, size, prot, sect in layout['segments']]
 linkinfo_off, linkinfo_size = map(num, layout['kernel_linkinfo'])
 linkedit_off = num(layout['kernel_linkedit'])
@@ -60,13 +64,14 @@ image[fixups_off:fixups_off + len(fixups)] = fixups
 kh = num(layout['kernel_header'])
 kcmds = struct.pack('<II16s4Q4I', LC_SEGMENT_64, 72, b'__LINKINFO', BASE + linkinfo_off, linkinfo_size, linkinfo_off, linkinfo_size, 1, 1, 0, 0)
 kcmds += struct.pack('<II16s4Q4I', LC_SEGMENT_64, 72, b'__LINKEDIT', BASE + linkedit_off, 0, linkedit_off, 0, 1, 1, 0, 0)
-image[kh:kh + 32 + len(kcmds)] = struct.pack('<8I', 0xfeedfacf, 0x100000c, 0xc0000002, 2, 2, len(kcmds), 0x200001, 0) + kcmds
+image[kh:kh + 32 + len(kcmds)] = struct.pack('<8I', 0xfeedfacf, cputype, cpusubtype, 2, 2, len(kcmds), 0x200001, 0) + kcmds
 
 # the collection's header
 cmds = [struct.pack('<II16s', LC_UUID, 24, hashlib.sha256(kcid).digest()[:16]),
-        struct.pack('<6I', LC_BUILD_VERSION, 24, 1, 0x1b0000, 0x1b0000, 0),   # macOS 27, no tools
-        struct.pack('<II', LC_UNIXTHREAD, 288) + bytes(280),                   # kclink puts the kernel's  
-        struct.pack('<4I', LC_CHAINED_FIXUPS, 16, fixups_off, len(fixups))]
+        struct.pack('<6I', LC_BUILD_VERSION, 24, 1, 0x1b0000, 0x1b0000, 0)]   # macOS 27, no tools
+if has_unixthread:
+    cmds.append(struct.pack('<II', LC_UNIXTHREAD, 288) + bytes(280))          # kclink puts the kernel's
+cmds.append(struct.pack('<4I', LC_CHAINED_FIXUPS, 16, fixups_off, len(fixups)))
 for name, off, size_, prot, sect in segs:
     nsect = 1 if sect else 0
     body = struct.pack('<II16s4Q4I', LC_SEGMENT_64, 72 + 80 * nsect, name.encode(), BASE + off, size_, off, size_, prot, prot, nsect, 0)
@@ -77,6 +82,6 @@ name = b'com.apple.kernel\0'
 cmds.append(struct.pack('<IIQQII', LC_FILESET_ENTRY, 32 + len(name) + (-(32 + len(name)) % 8), BASE + kh, kh, 32, 0)
             + name + bytes(-(32 + len(name)) % 8))
 blob = b''.join(cmds)
-image[0:32 + len(blob)] = struct.pack('<8I', 0xfeedfacf, 0x100000c, 0xc0000002, 12, len(cmds), len(blob), 0, 0) + blob
+image[0:32 + len(blob)] = struct.pack('<8I', 0xfeedfacf, cputype, cpusubtype, 12, len(cmds), len(blob), 0, 0) + blob
 output.write_bytes(image)
 print(f'{output}: {len(image):#x} bytes, {len(entries)} pseudo-extensions')

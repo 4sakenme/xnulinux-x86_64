@@ -43,6 +43,7 @@ enum linux64_call {
 	LINUX64_CALL_ICACHE_FLUSH   = 229,	/* EL0 host: a1 = va, a2 = size: cross-CPU icache flush */
 	LINUX64_CALL_USER_PAC_OP    = 230,	/* EL0 host: a1 = struct linux64_user_pac_req: user JOP key sign/auth */
 	LINUX64_CALL_UTCB_RUN       = 231,	/* EL0 host: run user context */
+	LINUX64_CALL_RUN_USER       = 232,	/* x86_64 host: a1 = struct linux64_x86_user_frame */
 	LINUX64_CALL_IDLE           = 810,	/* a1 = nanoseconds to XNU's next timer (0: one is due), a2 = this CPU's pending-IPI word
 					 * (the host does not sleep while it is set); the host runs Linux meanwhile */
 	LINUX64_CALL_PREEMPTED      = 811,	/* a host interrupt is pending: let Linux handle it; a1 = 1 from the kernel, 0 from EL0 */
@@ -72,6 +73,17 @@ enum linux64_call {
 #define LINUX64_PROT_READ  (1 << 0)
 #define LINUX64_PROT_WRITE (1 << 1)
 #define LINUX64_PROT_EXEC  (1 << 2)
+#define LINUX64_PROT_USER  (1 << 3)
+
+struct linux64_x86_user_frame {
+	__UINT64_TYPE__ rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;
+	__UINT64_TYPE__ r8, r9, r10, r11, r12, r13, r14, r15;
+	__UINT64_TYPE__ rip, rflags;
+	__UINT32_TYPE__ exit_reason;	/* 1: SYSCALL, 2: FAULT */
+	__UINT32_TYPE__ vec;
+	__UINT64_TYPE__ err;
+	__UINT64_TYPE__ cr2;
+};
 
 /* EL0 host capability bits exported to XNU via linux64_el0_caps. */
 #define LINUX64_EL0_CAP_EXEC_ONLY (1U << 0)	/* host supports execute-only (--x) user mappings */
