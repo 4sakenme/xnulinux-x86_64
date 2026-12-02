@@ -226,6 +226,7 @@ struct fki_x86_user_frame {
 	unsigned int vec;
 	fki_u64 err;
 	fki_u64 cr2;
+	fki_u64 gs_base;
 };
 int fki_x86_run_user(struct fki_x86_user_frame *u);
 #endif

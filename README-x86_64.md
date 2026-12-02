@@ -23,6 +23,13 @@ Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linu
    - Wired `/dev/xnu-hostcall` (`LINUX64_CALL_HOSTCALL` -> `fki_hostcall`), `fb_dump`, `input_in` (`LINUX64_CALL_INPUT_READ`), and `fki_net_*` in `xnu-ko/arch/x86_64/xnu_main_x86_64.c`.
    - Exposed `/dev/xnufb` from `kexts/XnuDisplay/XnuDisplay_x86_64.cpp` backed by the shared `boot_args.Video` `1280x800x4` framebuffer, added `__builtin_setjmp`/`__builtin_longjmp` syscall loop unwinding in `linux64_x86.c`, and verified end-to-end in QEMU/KVM (`fb_dump` = `4,096,000` bytes / `1,024,000` RGBW pixels, `input_in` delivering 32 bytes to `XnuInput`).
 
+5. **M4 — macOS 26 Tahoe (`x86_64`) Real Userland Bring-Up & Live Framebuffer (`fb_dump_ms`)**
+   - Added `scripts/x86_64/mk-tahoe-disk-x86_64.sh` (local-only extraction into `.gitignore`d `build/tahoe-x86_64.img`) and `XNU_BOOTARGS` / `XNU_IDLE_MAX` / `KVM_LOGLEVEL` support in `tests/x86_64/kvm_init.c` and `scripts/x86_64/run-kvm-test.sh`.
+   - Implemented macOS 26 userland compatibility in `xnu-patches/x86_64/0001-x86_64-linux64-machine-layer.patch`: `lp-sip0`, `linux64_amfi_off()`, `sys_dup3`, `pipe2`, `fchflagsat`, `getumask`, `HW_TARGET` (`MacPro7,1`), UMIP clearing (`X86_CR4_UMIP`) across `fki_x86_run_user`, and `pal_sti()` guard in `user_trap()`.
+   - Implemented per-`pmap` `user_as[128]` CR3 address spaces (`xnu_as_nest_x86_64` with `PTE_NESTED` COW un-nesting) and synced `pmap_enter_options`, `pmap_remove_range_options`, `pmap_protect_options`, `pmap_page_protect_options`, `pmap_nest`, `pmap_switch_context`, and `pmap_destroy`.
+   - Verified in QEMU/KVM: `libignition` completes, `dyld` maps `/System/Library/dyld/dyld_shared_cache_x86_64`, real `/sbin/launchd` executes boot tasks (`mount`, `sysctl`, `grep`, `bs-data-tasks`, `umount`), and single-user boot (`-s`) reaches the interactive `/bin/bash` prompt cleanly.
+   - Added periodic `fb_dump_ms` host kthread (`xnu-fb`) in `xnu-ko/arch/x86_64/xnu_main_x86_64.c` for continuous live framebuffer streaming alongside halt-time flush.
+
 ## Build & QEMU/KVM Verification
 
 > **Safety Note:** Never load `fki.ko` or `xnu.ko` on the host machine. All module tests run inside an isolated QEMU/KVM guest via `scripts/x86_64/run-kvm-test.sh`.

@@ -83,6 +83,7 @@ struct linux64_x86_user_frame {
 	__UINT32_TYPE__ vec;
 	__UINT64_TYPE__ err;
 	__UINT64_TYPE__ cr2;
+	__UINT64_TYPE__ gs_base;
 };
 
 /* EL0 host capability bits exported to XNU via linux64_el0_caps. */

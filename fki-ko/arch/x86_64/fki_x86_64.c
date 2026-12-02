@@ -604,10 +604,14 @@ EXPORT_SYMBOL(fki_x86_pml4_copy_kernel);
 int fki_x86_run_user(struct fki_x86_user_frame *u)
 {
 	u64 saved_lstar, saved_fmask, saved_gs;
+	unsigned long saved_cr4;
 	struct desc_ptr saved_idtr;
 
 	if (!u)
 		return -EINVAL;
+	saved_cr4 = __read_cr4();
+	if (saved_cr4 & X86_CR4_UMIP)
+		asm volatile("mov %0, %%cr4" :: "r"(saved_cr4 & ~X86_CR4_UMIP) : "memory");
 	store_idt(&saved_idtr);
 	rdmsrq(MSR_GS_BASE, saved_gs);
 	rdmsrq(MSR_LSTAR, saved_lstar);
@@ -617,6 +621,7 @@ int fki_x86_run_user(struct fki_x86_user_frame *u)
 	fki_x86_user_frame_ptr = u;
 	WRITE_ONCE(fki_x86_in_user, 1);
 	load_idt(&fki_x86_shadow_idtr);
+	wrmsrq(MSR_GS_BASE, u->gs_base);
 	fki_x86_user_enter_asm(u);
 	WRITE_ONCE(fki_x86_in_user, 0);
 	fki_x86_user_frame_ptr = NULL;
@@ -624,6 +629,8 @@ int fki_x86_run_user(struct fki_x86_user_frame *u)
 	wrmsrq(MSR_GS_BASE, saved_gs);
 	wrmsrq(MSR_LSTAR, saved_lstar);
 	wrmsrq(MSR_SYSCALL_MASK, saved_fmask);
+	if (saved_cr4 & X86_CR4_UMIP)
+		asm volatile("mov %0, %%cr4" :: "r"(saved_cr4) : "memory");
 	return 0;
 }
 EXPORT_SYMBOL(fki_x86_run_user);

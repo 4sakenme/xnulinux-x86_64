@@ -19,6 +19,23 @@ static struct {
 } xnu_deferred[XNU_FAULT_MAX_DEPTH];
 static int fault_depth;
 
+static unsigned long deferred_fail_far, deferred_fail_err, deferred_fail_pc;
+static int deferred_fail_kr;
+static void log_sym(const char *label, u64_t addr);
+
+void xnu_fault_report_deferred(void);
+void xnu_fault_report_deferred(void)
+{
+	if (deferred_fail_kr) {
+		xnu_logkv("xnu: deferred #PF failed kr", (u64_t)deferred_fail_kr);
+		xnu_logkv("xnu:   cr2", deferred_fail_far);
+		xnu_logkv("xnu:   err", deferred_fail_err);
+		log_sym("xnu:   rip", deferred_fail_pc);
+		deferred_fail_kr = 0;
+	}
+}
+
+static void log_sym(const char *label, u64_t addr);
 unsigned long xnu_fault_deferred(void);
 unsigned long xnu_fault_deferred(void)
 {
@@ -37,6 +54,10 @@ unsigned long xnu_fault_deferred(void)
 
 	if (kr == 0)
 		return pc;
+	deferred_fail_far = far;
+	deferred_fail_err = err;
+	deferred_fail_pc = pc;
+	deferred_fail_kr = kr;
 	return (unsigned long)xnu_world_fault_abort;
 }
 

@@ -107,8 +107,15 @@ cp "$ROOT/fki-ko/fki.ko" "$INITRAMFS/fki.ko"
 cp "$ROOT/xnu-ko/xnu.ko" "$INITRAMFS/xnu.ko"
 cp "$ROOT/build/x86_64/kernel-x86_64.macho" "$INITRAMFS/lib/firmware/xnu/kernel-x86_64.macho"
 cp "$ROOT/build/x86_64/kernel-m12.macho" "$INITRAMFS/lib/firmware/xnu/kernel-m12.macho"
+if [ -n "${XNU_BOOTARGS:-}" ]; then
+	printf '%s' "$XNU_BOOTARGS" > "$INITRAMFS/xnu_bootargs"
+fi
+if [ -n "${XNU_IDLE_MAX:-}" ]; then
+	printf '%s' "$XNU_IDLE_MAX" > "$INITRAMFS/xnu_idle_max"
+fi
+DRIVE_ARGS=()
 if [ -n "${DISK_IMAGE:-}" ] && [ -f "$DISK_IMAGE" ]; then
-	cp "$DISK_IMAGE" "$INITRAMFS/disk.img"
+	DRIVE_ARGS=(-drive "file=$DISK_IMAGE,format=raw,if=virtio")
 fi
 
 ( cd "$INITRAMFS" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -1 > "$INITRD" )
@@ -116,13 +123,14 @@ fi
 echo "=== Running QEMU/KVM ==="
 LOG=/tmp/xnulinux-kvm.log
 rm -f "$LOG"
-timeout 20s qemu-system-x86_64 \
+timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
 	-enable-kvm -cpu host,+invtsc \
 	-m 6G -smp 2 -display none -no-reboot \
 	-serial "file:$LOG" \
 	-kernel /boot/vmlinuz-linux \
 	-initrd "$INITRD" \
-	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G" || true
+	"${DRIVE_ARGS[@]}" \
+	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true
 
 echo "=== Serial log ($LOG) ==="
 cat "$LOG"

@@ -96,6 +96,152 @@ static struct fki_region kmap_pool;
 static unsigned int kmap_next;
 static u64_t pdpt_owned_mask[8];
 
+#define XNU_MAX_USER_AS 128
+struct xnu_user_as {
+	u64_t handle;
+	unsigned long long *pml4_va;
+	u64_t pml4_pa;
+};
+static struct xnu_user_as user_as[XNU_MAX_USER_AS];
+
+static unsigned long long *kmap_pt_alloc(u64_t *pa_out);
+
+static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create)
+{
+	if (!handle) {
+		if (pa_out)
+			*pa_out = xnu_pml4.pa;
+		return xnu_pml4.va;
+	}
+	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
+		if (user_as[i].handle == handle) {
+			if (pa_out)
+				*pa_out = user_as[i].pml4_pa;
+			return user_as[i].pml4_va;
+		}
+	}
+	if (!create)
+		return 0;
+	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
+		if (user_as[i].handle == 0) {
+			if (!user_as[i].pml4_va) {
+				u64_t pa = 0;
+				unsigned long long *va = kmap_pt_alloc(&pa);
+				if (!va)
+					return 0;
+				user_as[i].pml4_va = va;
+				user_as[i].pml4_pa = pa;
+			}
+			fki_x86_pml4_copy_kernel(user_as[i].pml4_va);
+			user_as[i].handle = handle;
+			if (pa_out)
+				*pa_out = user_as[i].pml4_pa;
+			return user_as[i].pml4_va;
+		}
+	}
+	return 0;
+}
+
+void xnu_as_switch_x86_64(u64_t as_handle)
+{
+	u64_t pa = xnu_pml4.pa;
+	if (!get_user_pml4(as_handle, &pa, 1))
+		pa = xnu_pml4.pa;
+	xnu_W.xnu_cr3 = pa;
+}
+
+void xnu_as_destroy_x86_64(u64_t as_handle)
+{
+	if (!as_handle)
+		return;
+	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
+		if (user_as[i].handle == as_handle) {
+			if (user_as[i].pml4_va) {
+				for (int j = 0; j < 256; j++)
+					user_as[i].pml4_va[j] = 0;
+			}
+			if (xnu_W.xnu_cr3 == user_as[i].pml4_pa)
+				xnu_W.xnu_cr3 = xnu_pml4.pa;
+			user_as[i].handle = 0;
+			return;
+		}
+	}
+}
+
+static unsigned long long *kmap_pt_va(u64_t pa);
+
+static unsigned long long *ensure_pdpt(unsigned long long *pml4, unsigned int pml4_idx)
+{
+	u64_t e = pml4[pml4_idx];
+	if (!(e & 1ULL)) {
+		u64_t pa = 0;
+		unsigned long long *pdpt = kmap_pt_alloc(&pa);
+		if (!pdpt)
+			return 0;
+		pml4[pml4_idx] = pa | 7ULL;
+		return pdpt;
+	}
+	return kmap_pt_va(e & 0x000ffffffffff000ULL);
+}
+
+static unsigned long long *ensure_pd(unsigned long long *pdpt, unsigned int pdpt_idx)
+{
+	u64_t e = pdpt[pdpt_idx];
+	if (!(e & 1ULL)) {
+		u64_t pa = 0;
+		unsigned long long *pd = kmap_pt_alloc(&pa);
+		if (!pd)
+			return 0;
+		pdpt[pdpt_idx] = pa | 7ULL;
+		return pd;
+	}
+	return kmap_pt_va(e & 0x000ffffffffff000ULL);
+}
+
+#define PTE_NESTED (1ULL << 9)
+
+int xnu_as_nest_x86_64(u64_t grand_handle, u64_t subord_handle, u64_t va_start, u64_t size)
+{
+	unsigned long long *grand = get_user_pml4(grand_handle, 0, 1);
+	unsigned long long *subord = get_user_pml4(subord_handle, 0, 1);
+
+	if (!grand || !subord)
+		return -12;
+	u64_t off = 0;
+	while (off < size) {
+		u64_t v = va_start + off;
+		if (v >= 0x0000800000000000ULL)
+			break;
+		unsigned int pml4_idx = (unsigned int)((v >> 39) & 511);
+		unsigned int pdpt_idx = (unsigned int)((v >> 30) & 511);
+		unsigned long long *g_pdpt = ensure_pdpt(grand, pml4_idx);
+		unsigned long long *s_pdpt = ensure_pdpt(subord, pml4_idx);
+		if (!g_pdpt || !s_pdpt)
+			return -12;
+		if ((v & 0x3fffffffULL) == 0 && (size - off) >= (1ULL << 30)) {
+			if (!ensure_pd(s_pdpt, pdpt_idx))
+				return -12;
+			g_pdpt[pdpt_idx] = (s_pdpt[pdpt_idx] & ~PTE_NESTED) | PTE_NESTED;
+			off += (1ULL << 30);
+		} else {
+			unsigned int pd_idx = (unsigned int)((v >> 21) & 511);
+			unsigned long long *g_pd = ensure_pd(g_pdpt, pdpt_idx);
+			unsigned long long *s_pd = ensure_pd(s_pdpt, pdpt_idx);
+			if (!g_pd || !s_pd)
+				return -12;
+			if (!(s_pd[pd_idx] & 1ULL)) {
+				u64_t pt_pa = 0;
+				if (!kmap_pt_alloc(&pt_pa))
+					return -12;
+				s_pd[pd_idx] = pt_pa | 7ULL;
+			}
+			g_pd[pd_idx] = (s_pd[pd_idx] & ~PTE_NESTED) | PTE_NESTED;
+			off += 0x200000ULL;
+		}
+	}
+	return 0;
+}
+
 static unsigned long long *kmap_pt_alloc(u64_t *pa_out)
 {
 	unsigned int max_pages = (unsigned int)(kmap_pool.size >> 12);
@@ -119,7 +265,7 @@ static unsigned long long *kmap_pt_va(u64_t pa)
 	return (unsigned long long *)((unsigned char *)kmap_pool.va + (pa - kmap_pool.pa));
 }
 
-int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
+int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned int prot)
 {
 	u64_t pte_flags = 1ULL; /* P */
 	unsigned long long *last_slot = 0;
@@ -140,7 +286,9 @@ int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
 		u64_t pd_e, pt_e;
 
 		if (v < 0x0000800000000000ULL && xnu_pml4.va) {
-			unsigned long long *pml4 = xnu_pml4.va;
+			unsigned long long *pml4 = get_user_pml4(as_handle, 0, 1);
+			if (!pml4)
+				return -12;
 			unsigned int pml4_idx = (unsigned int)((v >> 39) & 511);
 			unsigned long long *pdpt;
 			u64_t pdpt_e = pml4[pml4_idx];
@@ -169,6 +317,25 @@ int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
 				pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 				if (!pd)
 					return -22;
+				if (pd_e & PTE_NESTED) {
+					u64_t new_pd_pa = 0;
+					unsigned long long *new_pd;
+					for (int i = 0; i < 512; i++) {
+						if (!(pd[i] & 1ULL)) {
+							u64_t tmp_pa = 0;
+							if (!kmap_pt_alloc(&tmp_pa))
+								return -12;
+							pd[i] = tmp_pa | 7ULL;
+						}
+					}
+					new_pd = kmap_pt_alloc(&new_pd_pa);
+					if (!new_pd)
+						return -12;
+					for (int i = 0; i < 512; i++)
+						new_pd[i] = (pd[i] & ~PTE_NESTED) | PTE_NESTED;
+					pdpt[pdpt_idx] = new_pd_pa | 7ULL;
+					pd = new_pd;
+				}
 			}
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
@@ -182,6 +349,16 @@ int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
 				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 				if (!pt)
 					return -22;
+				if (pt_e & PTE_NESTED) {
+					u64_t new_pt_pa = 0;
+					unsigned long long *new_pt = kmap_pt_alloc(&new_pt_pa);
+					if (!new_pt)
+						return -12;
+					for (int i = 0; i < 512; i++)
+						new_pt[i] = pt[i];
+					pd[pd_idx] = new_pt_pa | 7ULL;
+					pt = new_pt;
+				}
 			}
 			pt_idx = (unsigned int)((v >> 12) & 511);
 			pt[pt_idx] = (xnu_img.region.pa + p) | pte_flags | 4ULL;
@@ -238,7 +415,12 @@ int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
 	return 0;
 }
 
-int xnu_kunmap_x86_64(u64_t va, u64_t size)
+int xnu_kmap_x86_64(u64_t va, u64_t pa, u64_t size, unsigned int prot)
+{
+	return xnu_kmap_x86_64_as(0, va, pa, size, prot);
+}
+
+int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 {
 	unsigned long long *last_slot = 0;
 
@@ -251,7 +433,9 @@ int xnu_kunmap_x86_64(u64_t va, u64_t size)
 		u64_t pd_e, pt_e;
 
 		if (v < 0x0000800000000000ULL && xnu_pml4.va) {
-			unsigned long long *pml4 = xnu_pml4.va;
+			unsigned long long *pml4 = get_user_pml4(as_handle, 0, 0);
+			if (!pml4)
+				continue;
 			unsigned int pml4_idx = (unsigned int)((v >> 39) & 511);
 			unsigned long long *pdpt;
 			u64_t pdpt_e = pml4[pml4_idx];
@@ -262,14 +446,14 @@ int xnu_kunmap_x86_64(u64_t va, u64_t size)
 				continue;
 			pdpt_idx = (unsigned int)((v >> 30) & 511);
 			pd_e = pdpt[pdpt_idx];
-			if (!(pd_e & 1ULL))
+			if (!(pd_e & 1ULL) || (pd_e & PTE_NESTED))
 				continue;
 			pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 			if (!pd)
 				continue;
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
-			if (!(pt_e & 1ULL))
+			if (!(pt_e & 1ULL) || (pt_e & PTE_NESTED))
 				continue;
 			pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 			if (!pt)
@@ -305,6 +489,11 @@ int xnu_kunmap_x86_64(u64_t va, u64_t size)
 	if (last_slot)
 		fki_window_set(last_slot, 0);
 	return 0;
+}
+
+int xnu_kunmap_x86_64(u64_t va, u64_t size)
+{
+	return xnu_kunmap_x86_64_as(0, va, size);
 }
 
 void xnu_boot_cleanup_x86_64(void)
@@ -347,6 +536,11 @@ void xnu_boot_cleanup_x86_64(void)
 		physmap_pd.va = 0;
 	}
 	xnu_W.xnu_cr3 = 0;
+	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
+		user_as[i].handle = 0;
+		user_as[i].pml4_va = 0;
+		user_as[i].pml4_pa = 0;
+	}
 	if (xnu_pml4.va) {
 		fki_contig_free(&xnu_pml4);
 		xnu_pml4.va = 0;
@@ -395,7 +589,7 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	    fki_contig_alloc(4096, &physmap_pd) ||
 	    fki_contig_alloc(4096, &physmap_pdpt) ||
 	    fki_contig_alloc(4096, &xnu_pml4) ||
-	    fki_contig_alloc(16 * 1024 * 1024, &kmap_pool)) {
+	    fki_contig_alloc(48 * 1024 * 1024, &kmap_pool)) {
 		xnu_logs("xnu: failed to allocate bootstrap page tables");
 		return -12;
 	}
@@ -580,6 +774,8 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	xnu_in_xnu = 1;
 	long r = xnu_world_call((unsigned long)a_init, entry_arg);
 	xnu_in_xnu = 0;
+	extern void xnu_fault_report_deferred(void);
+	xnu_fault_report_deferred();
 	xnu_logkv("xnu: x86_64 kernel world returned", (u64_t)r);
 	return 0;
 }

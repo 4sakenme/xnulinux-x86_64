@@ -45,7 +45,7 @@ static int rmmod_name(const char *name)
 
 static void dump_dmesg(void)
 {
-	static char buf[256 * 1024];
+	static char buf[512 * 1024];
 	int n = klogctl(3 /* SYSLOG_ACTION_READ_ALL */, buf, sizeof(buf) - 1);
 
 	if (n < 0) {
@@ -59,7 +59,8 @@ static void dump_dmesg(void)
 		if (nl)
 			*nl = '\0';
 		if (strstr(p, "fki:") || strstr(p, "xnu:") || strstr(p, "xnu]") ||
-		    strstr(p, "darwin console:") ||
+		    strstr(p, "darwin console:") || strstr(p, "linux64:") ||
+		    strstr(p, "libignition:") || strstr(p, "launchd") ||
 		    strstr(p, "BUG:") || strstr(p, "Oops") || strstr(p, "panic"))
 			printf("%s\n", p);
 		if (!nl)
@@ -94,7 +95,13 @@ int main(void)
 
 	printf("=== KVM-INIT: loading /xnu.ko (mode=2) ===\n");
 	fflush(stdout);
-	int has_disk = (access("/disk.img", F_OK) == 0);
+	const char *disk_dev = NULL;
+	if (access("/dev/vda", F_OK) == 0)
+		disk_dev = "/dev/vda";
+	else if (access("/disk.img", F_OK) == 0)
+		disk_dev = "/disk.img";
+
+	int has_disk = (disk_dev != NULL);
 	if (has_disk) {
 		mkdir("/tmp", 0755);
 		int fbd = open("/tmp/fb.raw", O_CREAT | O_RDWR | O_TRUNC, 0644);
@@ -112,9 +119,41 @@ int main(void)
 			close(ind);
 		}
 	}
-	const char *m2_args = has_disk
-		? "mode=2 ram_mb=256 idle_max=500 disk=/disk.img fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"-v serial=3 debug=0x8 rd=disk0s1\" image=xnu/kernel-m12.macho"
-		: "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho";
+	char bootargs[256] = "-v serial=3 debug=0x8 rd=disk0s1";
+	int bad = open("/xnu_bootargs", O_RDONLY);
+	if (bad >= 0) {
+		ssize_t bn = read(bad, bootargs, sizeof(bootargs) - 1);
+		close(bad);
+		if (bn > 0) {
+			while (bn > 0 && (bootargs[bn - 1] == '\n' || bootargs[bn - 1] == '\r'))
+				bn--;
+			bootargs[bn] = '\0';
+		}
+	}
+	int idle_max = 2000;
+	int idfd = open("/xnu_idle_max", O_RDONLY);
+	if (idfd >= 0) {
+		char ibuf[32];
+		ssize_t in = read(idfd, ibuf, sizeof(ibuf) - 1);
+		close(idfd);
+		if (in > 0) {
+			ibuf[in] = '\0';
+			int v = atoi(ibuf);
+			if (v > 0)
+				idle_max = v;
+		}
+	}
+
+	char m2_buf[768];
+	if (has_disk) {
+		snprintf(m2_buf, sizeof(m2_buf),
+			 "mode=2 ram_mb=768 idle_max=%d disk=%s fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"%s\" image=xnu/kernel-m12.macho",
+			 idle_max, disk_dev, bootargs);
+	} else {
+		snprintf(m2_buf, sizeof(m2_buf),
+			 "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho");
+	}
+	const char *m2_args = m2_buf;
 	if (insmod_file("/xnu.ko", m2_args) < 0)
 		printf("XNU_M2_INSMOD_FAILED\n");
 

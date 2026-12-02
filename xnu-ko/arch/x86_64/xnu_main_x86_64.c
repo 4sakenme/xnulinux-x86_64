@@ -25,6 +25,8 @@ static char *disk = "";
 module_param(disk, charp, 0444);
 static char *fb_dump = "";
 module_param(fb_dump, charp, 0444);
+static int fb_dump_ms = 200;
+module_param(fb_dump_ms, int, 0444);
 static char *input_in = "";
 module_param(input_in, charp, 0444);
 
@@ -36,6 +38,7 @@ static void *blob;
 static void *dk_file;
 static fki_u64 dk_size;
 static void *fb_file;
+static void *fb_thread;
 static void *in_file;
 static fki_u64 in_off;
 
@@ -151,7 +154,7 @@ long xnu_hook(unsigned long stage, unsigned long a1, unsigned long a2)
 		const struct linux64_map_req *r = (const struct linux64_map_req *)a1;
 		static int kmap_err_cnt;
 		if (r) {
-			int err = xnu_kmap_x86_64(r->va, r->pa, r->size, r->prot);
+			int err = xnu_kmap_x86_64_as(r->as_handle, r->va, r->pa, r->size, r->prot);
 			if (err < 0 && kmap_err_cnt < 8) {
 				kmap_err_cnt++;
 				xnu_logkv("xnu: kmap failed, err", (u64_t)(long long)err);
@@ -163,7 +166,21 @@ long xnu_hook(unsigned long stage, unsigned long a1, unsigned long a2)
 	if (stage == LINUX64_CALL_KUNMAP) {
 		const struct linux64_map_req *r = (const struct linux64_map_req *)a1;
 		if (r)
-			xnu_kunmap_x86_64(r->va, r->size);
+			xnu_kunmap_x86_64_as(r->as_handle, r->va, r->size);
+		return 0;
+	}
+	if (stage == LINUX64_CALL_AS_FLUSH) {
+		xnu_as_switch_x86_64(a1);
+		return 0;
+	}
+	if (stage == LINUX64_CALL_AS_DESTROY) {
+		xnu_as_destroy_x86_64(a1);
+		return 0;
+	}
+	if (stage == LINUX64_CALL_AS_MAP) {
+		const struct linux64_map_req *r = (const struct linux64_map_req *)a1;
+		if (r)
+			xnu_as_nest_x86_64(r->as_handle, r->pa, r->va, r->size);
 		return 0;
 	}
 	if (stage == LINUX64_CALL_RUN_USER) {
@@ -302,8 +319,23 @@ static int run_m1(void)
 	return 0;
 }
 
+static int fb_fn(void *arg)
+{
+	(void)arg;
+	while (!fki_thread_should_stop()) {
+		fki_msleep((unsigned int)fb_dump_ms);
+		if (fb_file && xnu_fb_va && xnu_fb_size)
+			fki_file_rw(fb_file, 1, xnu_fb_va, (unsigned long)xnu_fb_size, 0);
+	}
+	return 0;
+}
+
 static void xnu_cleanup(void)
 {
+	if (fb_thread) {
+		fki_thread_stop(fb_thread);
+		fb_thread = 0;
+	}
 	if (mode == 2) {
 		xnu_boot_cleanup_x86_64();
 	} else if (xnu_img.region.va) {
@@ -370,6 +402,8 @@ static int __init xnu_init(void)
 		fb_file = fki_file_open(fb_dump, 1, 0);
 		if (!fb_file)
 			xnu_logs("xnu: cannot open fb_dump");
+		else if (fb_dump_ms > 0 && mode == 2)
+			fb_thread = fki_thread_start(fb_fn, 0, -1, "xnu-fb");
 	}
 	if (input_in && input_in[0]) {
 		in_file = fki_file_open(input_in, 0, 0);

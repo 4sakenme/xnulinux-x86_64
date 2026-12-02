@@ -10,12 +10,286 @@ index 89d17309..4930e2d8 100644
  bsd/net/if_mib.c			optional networking bound-checks
  bsd/net/if_vlan.c			optional vlan bound-checks
  bsd/net/if_fake.c			optional if_fake bound-checks
+diff --git a/bsd/dev/i386/systemcalls.c b/bsd/dev/i386/systemcalls.c
+index a352414d..c09d0590 100644
+--- a/bsd/dev/i386/systemcalls.c
++++ b/bsd/dev/i386/systemcalls.c
+@@ -26,6 +26,7 @@
+  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+  */
+ #include <kern/task.h>
++#include <linux64/linux64.h>
+ #include <kern/thread.h>
+ #include <kern/assert.h>
+ #include <kern/clock.h>
+@@ -383,6 +384,10 @@ unix_syscall64(x86_saved_state_t *state)
+ #endif /* CONFIG_MACF */
+ 
+ 	AUDIT_SYSCALL_ENTER(code, p, uthread);
++	if (__improbable(callp->sy_call == (sy_call_t *)nosys)) {
++		kprintf("linux64: nosys %d from pid %d %s rip 0x%llx\n", code, pid, p->p_comm,
++		    (unsigned long long)regs->isf.rip);
++	}
+ 	error = (*(callp->sy_call))((void *) p, vt, &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, p, uthread, error);
+ 
+diff --git a/bsd/dev/unix_startup.c b/bsd/dev/unix_startup.c
+index ec19ee79..9590ab94 100644
+--- a/bsd/dev/unix_startup.c
++++ b/bsd/dev/unix_startup.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <mach/mach_types.h>
++#include <linux64/linux64.h>
+ 
+ #include <kern/startup.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -186,6 +187,19 @@ bsd_startupearly(void)
+ 			}
+ #endif
+ 		}
++		{
++			extern uint64_t max_mem;
++			if (linux64_hook) {
++				kprintf("linux64: desiredvnodes %d (sane_size 0x%llx max_mem 0x%llx)\n",
++				    desiredvnodes, (uint64_t)sane_size, (uint64_t)max_mem);
++				if (desiredvnodes < (int)(max_mem / 65536) + 1024) {
++					desiredvnodes = (int)(max_mem / 65536) + 1024;
++					if (desiredvnodes > 263168) {
++						desiredvnodes = 263168;
++					}
++				}
++			}
++		}
+ 		vnodes_sized = 1;
+ 	}
+ }
+diff --git a/bsd/kern/kern_csr.c b/bsd/kern/kern_csr.c
+index 604f16a3..38832767 100644
+--- a/bsd/kern/kern_csr.c
++++ b/bsd/kern/kern_csr.c
+@@ -298,6 +298,10 @@ csr_get_active_config(csr_config_t *config)
+ 	} else {
+ 		*config = 0;
+ 	}
++	uint32_t hosted_sip;
++	if (PE_parse_boot_argn("lp-sip0", &hosted_sip, sizeof(hosted_sip))) {
++		*config |= hosted_sip & ~CSR_ALLOW_APPLE_INTERNAL;
++	}
+ 
+ 	return 0;
+ }
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+index 5e30dd23..ebf59c50 100644
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -98,6 +98,20 @@
+ #include <sys/ev.h>
+ #include <kern/locks.h>
+ #include <sys/uio_internal.h>
++#include <linux64/linux64.h>
++#include <pexpert/pexpert.h>
++
++int linux64_amfi_off(void);
++int
++linux64_amfi_off(void)
++{
++	static int off = -1;
++	if (off < 0) {
++		int v = 0;
++		off = PE_parse_boot_argn("amfi_get_out_of_my_way", &v, sizeof(v)) && v != 0;
++	}
++	return off;
++}
+ #include <sys/codesign.h>
+ #include <sys/codedir_internal.h>
+ #include <sys/mount_internal.h>
+@@ -2525,6 +2539,28 @@ sys_dup2(proc_t p, struct dup2_args *uap, int32_t *retval)
+ 	return dup2(p, p_cred, uap->from, uap->to, retval);
+ }
+ 
++int
++sys_dup3(proc_t p, struct dup3_args *uap, int32_t *retval)
++{
++	kauth_cred_t p_cred = current_cached_proc_cred(p);
++	int error;
++
++	if ((uap->flags & ~O_CLOEXEC) || uap->from == uap->to) {
++		return EINVAL;
++	}
++	error = dup2(p, p_cred, uap->from, uap->to, retval);
++	if (error == 0 && (uap->flags & O_CLOEXEC)) {
++		struct fileproc *fp;
++
++		proc_fdlock(p);
++		if ((fp = fp_get_noref_locked(p, uap->to)) != NULL) {
++			fp->fp_flags |= FP_CLOEXEC;
++		}
++		proc_fdunlock(p);
++	}
++	return error;
++}
++
+ int
+ dup2(proc_t p, kauth_cred_t p_cred, int old, int new, int *retval)
+ {
+@@ -4427,8 +4463,10 @@ dropboth:
+ 		}
+ 
+ #if CONFIG_MACF
+-		error = mac_file_check_library_validation(p, fg, lv.lv_file_start,
+-		    (user_long_t)lv.lv_error_message, lv.lv_error_message_size);
++		if (!linux64_amfi_off()) {
++			error = mac_file_check_library_validation(p, fg, lv.lv_file_start,
++			    (user_long_t)lv.lv_error_message, lv.lv_error_message_size);
++		}
+ #endif
+ 
+ 		break;
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 4d135128..32e89480 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1,3 +1,4 @@
++#include <linux64/linux64.h>
+ /*
+  * Copyright (c) 2000-2020 Apple Inc. All rights reserved.
+  *
+@@ -8602,12 +8603,25 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	 * which is unexpected but security framework does not
+ 	 * approve of exec, kill and return immediately.
+ 	 */
++	if (imgp->ip_mac_return != 0) {
++		if (linux64_amfi_off()) {
++			kprintf("linux64: exec \"%s\": MAC policy verdict %d ignored (amfi_get_out_of_my_way)\n",
++			    imgp->ip_vp ? imgp->ip_vp->v_name : "?", imgp->ip_mac_return);
++			imgp->ip_mac_return = 0;
++			if (imgp->ip_cs_error != OS_REASON_NULL) {
++				os_reason_free(imgp->ip_cs_error);
++				imgp->ip_cs_error = OS_REASON_NULL;
++			}
++		}
++	}
+ 	if (imgp->ip_mac_return != 0) {
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_SECURITY_POLICY, 0, 0);
+ 		signature_failure_reason = os_reason_create(OS_REASON_EXEC, EXEC_EXIT_REASON_SECURITY_POLICY);
+ 		error = imgp->ip_mac_return;
+ 		unexpected_failure = TRUE;
++		kprintf("linux64: exec refused \"%s\": MAC policy (ip_mac_return %d)\n",
++		    imgp->ip_vp ? imgp->ip_vp->v_name : "?", error);
+ 		goto done;
+ 	}
+ 
+@@ -8615,6 +8629,10 @@ process_signature(proc_t p, struct image_params *imgp)
+ 		signature_failure_reason = imgp->ip_cs_error;
+ 		imgp->ip_cs_error = OS_REASON_NULL;
+ 		error = EACCES;
++		kprintf("linux64: exec refused \"%s\": code signature error (ns %u code 0x%llx)\n",
++		    imgp->ip_vp ? imgp->ip_vp->v_name : "?",
++		    signature_failure_reason->osr_namespace,
++		    (unsigned long long)signature_failure_reason->osr_code);
+ 		goto done;
+ 	}
+ 
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index a78e85d2..db2b24c9 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1653,6 +1653,9 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 	int error = 0;
+ 	bool proc_exiting = false;
+ 
++	kprintf("linux64: exit_with_reason pid=%d (%s) rv=0x%x reason=%p\n",
++	    proc_pid(p), proc_best_name(p), rv, exit_reason);
++
+ #if DEVELOPMENT || DEBUG
+ 	/*
+ 	 * Debug boot-arg: panic here if matching process is exiting with non-zero code.
+@@ -3782,6 +3785,9 @@ exit_with_mach_exception(
+ 
+ 	printf("[%s: killed] exiting with signal %d, force exiting the process\n",
+ 	    proc_best_name(p), SIGKILL);
++	kprintf("linux64: [%s] fatal mach exception type %d code 0x%llx subcode 0x%llx reason ns %u code 0x%llx\n",
++	    proc_best_name(p), (int)exception.exception_type, (unsigned long long)exception.mx_code,
++	    (unsigned long long)exception.mx_subcode, reason->osr_namespace, (unsigned long long)reason->osr_code);
+ 
+ 	/* consumes reason */
+ 	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), NULL,
+diff --git a/bsd/kern/kern_mib.c b/bsd/kern/kern_mib.c
+index cd06d9f1..512a2891 100644
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -67,6 +67,7 @@
+  */
+ 
+ #include <sys/errno.h>
++#include <linux64/linux64.h>
+ #include <sys/param.h>
+ #include <sys/kernel.h>
+ #include <sys/syslimits.h>
+@@ -531,14 +532,22 @@ sysctl_hw_generic(__unused struct sysctl_oid *oidp, void *arg1,
+ 	case HW_TARGET:
+ 		bzero(dummy, sizeof(dummy));
+ 		if (!PEGetTargetName(dummy, 64)) {
+-			return EINVAL;
++			if (linux64_hook) {
++				strlcpy(dummy, "MacPro7,1", 64);
++			} else {
++				return EINVAL;
++			}
+ 		}
+ 		dummy[64] = 0;
+ 		return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
+ 	case HW_PRODUCT:
+ 		bzero(dummy, sizeof(dummy));
+ 		if (!PEGetProductName(dummy, 64)) {
+-			return EINVAL;
++			if (linux64_hook) {
++				strlcpy(dummy, "MacPro7,1", 64);
++			} else {
++				return EINVAL;
++			}
+ 		}
+ 		dummy[64] = 0;
+ 		return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+index 33f23f44..a3fcae4e 100644
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -78,6 +78,7 @@
+  */
+ 
+ #include <sys/param.h>
++#include <linux64/linux64.h>
+ #include <sys/systm.h>
+ #include <sys/filedesc.h>
+ #include <sys/proc_internal.h>
+@@ -594,7 +595,7 @@ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
+ 		/*
+ 		 * Entitlement check.
+ 		 */
+-		error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
++		error = ((flags & MAP_JIT) && linux64_amfi_off()) ? 0 : mac_proc_check_map_anon(p, current_cached_proc_cred(p),
+ 		    user_addr, user_size, prot, flags, &maxprot);
+ 		if (error) {
+ 			return EINVAL;
+@@ -797,7 +798,7 @@ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
+ 
+ 			handle = (void *)vp;
+ #if CONFIG_MACF
+-			error = mac_file_check_mmap(vfs_context_ucred(ctx),
++			error = linux64_amfi_off() ? 0 : mac_file_check_mmap(vfs_context_ucred(ctx),
+ 			    fp->fp_glob, prot, flags, file_pos, &maxprot);
+ 			if (error) {
+ 				(void)vnode_put(vp);
 diff --git a/bsd/kern/linux64_host.c b/bsd/kern/linux64_host.c
 new file mode 100644
-index 00000000..00cb4951
+index 00000000..637252d2
 --- /dev/null
 +++ b/bsd/kern/linux64_host.c
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,155 @@
 +/*
 + * Copyright (c) 2026 xnulinux contributors. All rights reserved.
 + *
@@ -36,6 +310,7 @@ index 00000000..00cb4951
 + */
 +#include <sys/param.h>
 +#include <sys/systm.h>
++#include <sys/sysctl.h>
 +#include <net/ethernet.h>
 +#include <linux64/linux64.h>
 +
@@ -140,6 +415,212 @@ index 00000000..00cb4951
 +	linux64_call(LINUX64_CALL_HOSTCALL, &q);
 +	return q.result;
 +}
++
++SYSCTL_DECL(_security_mac);
++SYSCTL_NODE(_security_mac, OID_AUTO, img4, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "hosted img4");
++
++static int
++linux64_sysctl_bra_failure(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	uint8_t buf[0xa0] = {0};
++	int err;
++
++	if (!req->newptr) {
++		return 0;
++	}
++	size_t len = req->newlen < sizeof(buf) ? req->newlen : sizeof(buf);
++	err = SYSCTL_IN(req, buf, len);
++	if (err == 0) {
++		buf[0x19] = 0;
++		buf[0x31] = 0;
++		buf[0x9e] = 0;
++		printf("linux64: BRA failure stage='%s' sub='%s' err=0x%llx msg='%s'\n",
++		    (const char *)&buf[2], (const char *)&buf[0x1a],
++		    *(const unsigned long long *)&buf[0x32], (const char *)&buf[0x5f]);
++	}
++	return err;
++}
++
++SYSCTL_PROC(_security_mac_img4, OID_AUTO, ignition_failure_blob,
++    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, linux64_sysctl_bra_failure, "-", "hosted ignition failure blob");
+diff --git a/bsd/kern/sys_pipe.c b/bsd/kern/sys_pipe.c
+index bd682ab6..7e285ca1 100644
+--- a/bsd/kern/sys_pipe.c
++++ b/bsd/kern/sys_pipe.c
+@@ -388,8 +388,25 @@ expand_pipespace(struct pipe *p, int target_size)
+  */
+ 
+ /* ARGSUSED */
++static int pipe_flags(proc_t p, int32_t *retval, int flags);
++
+ int
+ pipe(proc_t p, __unused struct pipe_args *uap, int32_t *retval)
++{
++	return pipe_flags(p, retval, 0);
++}
++
++int
++pipe2(proc_t p, struct pipe2_args *uap, int32_t *retval)
++{
++	if (uap->flags & ~(O_CLOEXEC | O_NONBLOCK)) {
++		return EINVAL;
++	}
++	return pipe_flags(p, retval, uap->flags);
++}
++
++static int
++pipe_flags(proc_t p, int32_t *retval, int flags)
+ {
+ 	struct fileproc *rf, *wf;
+ 	struct pipe *rpipe, *wpipe;
+@@ -409,7 +426,10 @@ pipe(proc_t p, __unused struct pipe_args *uap, int32_t *retval)
+ 	if (error) {
+ 		goto freepipes;
+ 	}
+-	rf->f_flag = FREAD;
++	rf->f_flag = FREAD | ((flags & O_NONBLOCK) ? FNONBLOCK : 0);
++	if (flags & O_CLOEXEC) {
++		rf->fp_flags |= FP_CLOEXEC;
++	}
+ 	rf->f_ops = &pipeops;
+ 	fp_set_data(rf, rpipe);
+ 
+@@ -418,7 +438,10 @@ pipe(proc_t p, __unused struct pipe_args *uap, int32_t *retval)
+ 		fp_free(p, retval[0], rf);
+ 		goto freepipes;
+ 	}
+-	wf->f_flag = FWRITE;
++	wf->f_flag = FWRITE | ((flags & O_NONBLOCK) ? FNONBLOCK : 0);
++	if (flags & O_CLOEXEC) {
++		wf->fp_flags |= FP_CLOEXEC;
++	}
+ 	wf->f_ops = &pipeops;
+ 	fp_set_data(wf, wpipe);
+ 
+diff --git a/bsd/kern/syscalls.master b/bsd/kern/syscalls.master
+index 7364f02e..505dc4ae 100644
+--- a/bsd/kern/syscalls.master
++++ b/bsd/kern/syscalls.master
+@@ -229,8 +229,8 @@
+ 145	AUE_NULL	ALL	{ int nosys(void); }   { old setrlimit }
+ 146	AUE_NULL	ALL	{ int nosys(void); }   { old killpg }
+ 147	AUE_SETSID	ALL	{ int setsid(void); }
+-148	AUE_NULL	ALL	{ int nosys(void); }   { old setquota }
+-149	AUE_NULL	ALL	{ int nosys(void); }   { old qquota }
++148	AUE_PIPE	ALL	{ int pipe2(user_addr_t fildes, int flags) NO_SYSCALL_STUB; }	{ LINUX64 macOS 26/27 pipe2 }
++149	AUE_DUP2	ALL	{ int sys_dup3(u_int from, u_int to, int flags); }	{ LINUX64 macOS 26/27 dup3 }
+ 150	AUE_NULL	ALL	{ int nosys(void); }   { old getsockname }
+ 151	AUE_GETPGID	ALL	{ int getpgid(pid_t pid); }
+ 152	AUE_SETPRIVEXEC	ALL	{ int setprivexec(int flag); }
+@@ -309,8 +309,8 @@
+ 212	AUE_NULL	ALL	{ int nosys(void); } { old ATgetrsp }
+ 213	AUE_NULL	ALL	{ int nosys(void); } 	{ Reserved for AppleTalk }
+ 
+-214	AUE_NULL	ALL	{ int nosys(void); }
+-215	AUE_NULL	ALL	{ int nosys(void); }
++214	AUE_CHFLAGS	ALL	{ int fchflagsat(int fd, user_addr_t path, int flags, int atflag); }	{ LINUX64 macOS 26/27 fchflagsat }
++215	AUE_UMASK	ALL	{ int getumask(void); }	{ LINUX64 macOS 26/27 getumask }
+ 
+ ; System Calls 216 - 230 are reserved for calls to support HFS/HFS Plus
+ ; file system semantics. Currently, we only use 215-227.  The rest is
+@@ -351,8 +351,8 @@
+ 243	AUE_INITGROUPS	ALL	{ int initgroups(u_int gidsetsize, gid_t *gidset, int gmuid) NO_SYSCALL_STUB; }
+ 244	AUE_POSIX_SPAWN	ALL	{ int posix_spawn(pid_t *pid, const char *path, const struct _posix_spawn_args_desc *adesc, char **argv, char **envp) NO_SYSCALL_STUB; }
+ 245	AUE_FFSCTL	ALL	{ int ffsctl(int fd, u_long cmd, caddr_t data, u_int options); }
+-246	AUE_NULL	ALL	{ int nosys(void); }
+-247	AUE_NULL	ALL	{ int nosys(void); } { old nfsclnt }
++246	AUE_NULL	ALL	{ int enosys(void); }	{ LINUX64 macOS 26/27 aio_readv ENOSYS without SIGSYS }
++247	AUE_NULL	ALL	{ int enosys(void); } { LINUX64 macOS 26/27 aio_writev ENOSYS without SIGSYS }
+ 
+ #if NFSSERVER	/* XXX */
+ 248	AUE_FHOPEN	ALL	{ int fhopen(const struct fhandle *u_fhp, int flags); } 
+@@ -360,7 +360,7 @@
+ 248	AUE_NULL	ALL	{ int nosys(void); } 
+ #endif
+ 
+-249	AUE_NULL	ALL	{ int nosys(void); }
++249	AUE_NULL	ALL	{ int enosys(void); }	{ LINUX64 macOS 26/27 fsctlat ENOSYS without SIGSYS }
+ 250	AUE_MINHERIT	ALL	{ int minherit(caddr_ut addr, size_ut len, int inherit); }
+ #if SYSV_SEM
+ 251	AUE_SEMSYS	ALL	{ int semsys(u_int which, int a2, int a3, int a4, int a5) NO_SYSCALL_STUB; }
+@@ -530,7 +530,7 @@
+ 349	AUE_NULL	ALL	{ int __pthread_fchdir(int fd); }
+ 350	AUE_AUDIT	ALL	{ int audit(void *record, int length); }
+ 351	AUE_AUDITON	ALL	{ int auditon(int cmd, void *data, int length); }
+-352	AUE_NULL	ALL	{ int nosys(void); }
++352	AUE_NULL	ALL	{ int enosys(void); }	{ LINUX64 macOS 26/27 guarded_ftruncate_np ENOSYS without SIGSYS }
+ 353	AUE_GETAUID	ALL	{ int getauid(au_id_t *auid); }
+ 354	AUE_SETAUID	ALL	{ int setauid(au_id_t *auid); }
+ 355	AUE_NULL	ALL	{ int nosys(void); }	{ old getaudit }
+diff --git a/bsd/pthread/pthread_workqueue.c b/bsd/pthread/pthread_workqueue.c
+index cb27db6d..83103d6c 100644
+--- a/bsd/pthread/pthread_workqueue.c
++++ b/bsd/pthread/pthread_workqueue.c
+@@ -28,6 +28,7 @@
+ /* Copyright (c) 1995-2018 Apple, Inc. All Rights Reserved */
+ 
+ #include <sys/cdefs.h>
++#include <linux64/linux64.h>
+ 
+ #include <kern/assert.h>
+ #include <kern/ast.h>
+@@ -2117,6 +2118,13 @@ workq_open(struct proc *p, __unused struct workq_open_args *uap,
+ 		}
+ 
+ 		wq_max_cooperative_threads = num_cpus;
++		if (linux64_hook) {
++			for (int b = 0; b < WORKQ_NUM_QOS_BUCKETS; b++) {
++				if (wq_max_parallelism[b] < 4) {
++					wq_max_parallelism[b] = 4;
++				}
++			}
++		}
+ 
+ 		wq_init_constrained_limit = 0;
+ 	}
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 24dc25e5..66de7565 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -7990,6 +7990,36 @@ chflags(__unused proc_t p, struct chflags_args *uap, __unused int32_t *retval)
+ 	return error;
+ }
+ 
++int
++fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *retval)
++{
++	vnode_t vp;
++	vfs_context_t ctx = vfs_context_current();
++	int error;
++	struct nameidata nd;
++
++	if (uap->atflag & ~AT_SYMLINK_NOFOLLOW) {
++		return EINVAL;
++	}
++	AUDIT_ARG(fflags, uap->flags);
++	NDINIT(&nd, LOOKUP, OP_SETATTR, ((uap->atflag & AT_SYMLINK_NOFOLLOW) ? NOFOLLOW : FOLLOW) | AUDITVNPATH1,
++	    UIO_USERSPACE, uap->path, ctx);
++	error = nameiat(&nd, uap->fd);
++	if (error) {
++		return error;
++	}
++	vp = nd.ni_vp;
++	nameidone(&nd);
++	return chflags1(vp, uap->flags, ctx);
++}
++
++int
++getumask(proc_t p, __unused struct getumask_args *uap, int32_t *retval)
++{
++	*retval = p->p_fd.fd_cmask;
++	return 0;
++}
++
+ /*
+  * Change flags of a file given a file descriptor.
+  */
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
 index 97c546c1..acf84b2b 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
@@ -745,10 +1226,10 @@ index 0be8ada4..6e1e01f7 100644
  		    (LAPIC_READ_OFFSET(ISR_BASE, i) != 0)) {
 diff --git a/osfmk/i386/linux64_x86.c b/osfmk/i386/linux64_x86.c
 new file mode 100644
-index 00000000..0d184ca3
+index 00000000..5c153dd0
 --- /dev/null
 +++ b/osfmk/i386/linux64_x86.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,206 @@
 +// SPDX-License-Identifier: APSL-2.0
 +/*
 + * Copyright (c) 2026 xnulinux contributors. All rights reserved.
@@ -761,7 +1242,7 @@ index 00000000..0d184ca3
 +#include <mach/vm_prot.h>
 +#include <mach/vm_types.h>
 +#include <kern/thread.h>
-+#include <vm/vm_map.h>
++#include <vm/vm_map_xnu.h>
 +#include <vm/vm_fault.h>
 +#include <i386/thread.h>
 +#include <linux64/linux64.h>
@@ -850,50 +1331,39 @@ index 00000000..0d184ca3
 +			return KERN_FAILURE;
 +		}
 +		map = thread->map;
++		if (map->pmap != kernel_pmap) {
++			linux64_call2(LINUX64_CALL_AS_FLUSH,
++			    (uint64_t)(uintptr_t)map->pmap, 0);
++		}
 +	}
 +	return vm_fault(map, cr2, fault_type, FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
 +}
 +
 +extern void unix_syscall64(x86_saved_state_t *state);
 +extern void mach_call_munger64(x86_saved_state_t *state);
-+
-+struct linux64_user_loop {
-+	x86_saved_state_t *state;
-+	void *jb[5];
-+	int active;
-+};
-+static struct linux64_user_loop user_loops[32];
++extern void machdep_syscall64(x86_saved_state_t *state);
++extern void user_trap(x86_saved_state_t *saved_state);
 +
 +void linux64_x86_return_to_user(x86_saved_state_t *state);
 +void
 +linux64_x86_return_to_user(x86_saved_state_t *state)
 +{
++	if (state == NULL) {
++		state = USER_STATE(current_thread());
++	}
++	if (state == NULL) {
++		kprintf("linux64: return_to_user NULL state thread=%p ret=%p\n",
++		    current_thread(), __builtin_return_address(0));
++		return;
++	}
 +	x86_saved_state64_t *r = saved_state64(state);
 +	struct linux64_x86_user_frame uf;
-+	struct linux64_user_loop *lp = NULL;
-+
-+	/*
-+	 * unix_syscall64 / mach_call_munger64 end with thread_exception_return() -> return_to_user().
-+	 * Unwind back to the active loop for this saved-state rather than recursing on kernel_stack.
-+	 */
-+	for (int i = 0; i < 32; i++) {
-+		if (user_loops[i].active && user_loops[i].state == state) {
-+			__builtin_longjmp(user_loops[i].jb, 1);
-+		}
-+	}
-+	for (int i = 0; i < 32; i++) {
-+		if (!user_loops[i].active) {
-+			lp = &user_loops[i];
-+			lp->state = state;
-+			lp->active = 1;
-+			break;
-+		}
-+	}
-+	if (lp) {
-+		(void)__builtin_setjmp(lp->jb);
-+	}
 +
 +	for (;;) {
++		if (current_thread()->map && current_thread()->map->pmap != kernel_pmap) {
++			linux64_call2(LINUX64_CALL_AS_FLUSH,
++			    (uint64_t)(uintptr_t)current_thread()->map->pmap, 0);
++		}
 +		uf.rax = r->rax; uf.rbx = r->rbx; uf.rcx = r->rcx; uf.rdx = r->rdx;
 +		uf.rsi = r->rsi; uf.rdi = r->rdi; uf.rbp = r->rbp; uf.rsp = r->isf.rsp;
 +		uf.r8 = r->r8; uf.r9 = r->r9; uf.r10 = r->r10; uf.r11 = r->r11;
@@ -904,11 +1374,9 @@ index 00000000..0d184ca3
 +		uf.vec = 0;
 +		uf.err = 0;
 +		uf.cr2 = 0;
++		uf.gs_base = current_thread()->machine.cthread_self;
 +
 +		if (linux64_call(LINUX64_CALL_RUN_USER, &uf) != 0) {
-+			if (lp) {
-+				lp->active = 0;
-+			}
 +			return;
 +		}
 +
@@ -927,6 +1395,8 @@ index 00000000..0d184ca3
 +				unix_syscall64(state);
 +			} else if (cls == 1) {
 +				mach_call_munger64(state);
++			} else if (cls == 3) {
++				machdep_syscall64(state);
 +			} else {
 +				r->rax = (uint64_t)-1;
 +			}
@@ -941,10 +1411,25 @@ index 00000000..0d184ca3
 +			kern_return_t kr = vm_fault(current_thread()->map, uf.cr2, ft,
 +			    FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
 +			if (kr != KERN_SUCCESS) {
-+				panic("linux64 user #PF failed cr2=0x%llx rip=0x%llx err=0x%llx kr=%d",
-+				    (unsigned long long)uf.cr2, (unsigned long long)uf.rip,
-+				    (unsigned long long)uf.err, kr);
++				kprintf("linux64: user #PF kr=%d cr2=0x%llx rip=0x%llx err=0x%llx rsp=0x%llx -> user_trap\n",
++				    kr, (unsigned long long)uf.cr2, (unsigned long long)uf.rip,
++				    (unsigned long long)uf.err, (unsigned long long)uf.rsp);
++				r->isf.trapno = uf.vec;
++				r->isf.err = uf.err;
++				r->cr2 = uf.cr2;
++				user_trap(state);
 +			}
++		} else if (uf.exit_reason == 2) {
++			uint8_t insn[16] = {0};
++			(void)copyin((user_addr_t)uf.rip, insn, sizeof(insn));
++			kprintf("linux64: user trap vec=%u err=0x%llx rip=0x%llx rsp=0x%llx cr2=0x%llx bytes=%02x %02x %02x %02x %02x %02x %02x %02x\n",
++			    uf.vec, (unsigned long long)uf.err, (unsigned long long)uf.rip,
++			    (unsigned long long)uf.rsp, (unsigned long long)uf.cr2,
++			    insn[0], insn[1], insn[2], insn[3], insn[4], insn[5], insn[6], insn[7]);
++			r->isf.trapno = uf.vec;
++			r->isf.err = uf.err;
++			r->cr2 = uf.cr2;
++			user_trap(state);
 +		} else {
 +			panic("linux64 user exit reason=%u vec=%u rip=0x%llx cr2=0x%llx",
 +			    uf.exit_reason, uf.vec, (unsigned long long)uf.rip, (unsigned long long)uf.cr2);
@@ -1070,6 +1555,28 @@ index 1de61b08..e6ad7b89 100644
  	(void) ml_set_interrupts_enabled(istate);
  
  	kprintf("Reallocated master cpu data: %p,"
+diff --git a/osfmk/i386/pcb.c b/osfmk/i386/pcb.c
+index 61eeba39..c81fefd0 100644
+--- a/osfmk/i386/pcb.c
++++ b/osfmk/i386/pcb.c
+@@ -55,6 +55,7 @@
+  */
+ 
+ #include <mach_ldebug.h>
++#include <linux64/linux64.h>
+ 
+ #include <sys/kdebug.h>
+ 
+@@ -445,6 +446,9 @@ pmap_switch_context(thread_t ot, thread_t nt, int cnum)
+ 	if ((omap != nmap) || (nmap->pmap->pagezero_accessible)) {
+ 		PMAP_DEACTIVATE_MAP(omap, ot, cnum);
+ 		PMAP_ACTIVATE_MAP(nmap, nt, cnum);
++		if (linux64_hook && nmap && nmap->pmap != kernel_pmap) {
++			linux64_call2(LINUX64_CALL_AS_FLUSH, (uint64_t)(uintptr_t)nmap->pmap, 0);
++		}
+ 		if (__improbable((nt->machine.mthr_do_segchk & MTHR_RSBST) &&
+ 		    (current_kernel_stack_depth() + RSB_STUFF_SPACE_REQD) < kernel_stack_size)) {
+ 			machine_rsb_stuff();
 diff --git a/osfmk/i386/pmCPU.c b/osfmk/i386/pmCPU.c
 index bb1900a4..ebcb7b08 100644
 --- a/osfmk/i386/pmCPU.c
@@ -1106,7 +1613,7 @@ index bb1900a4..ebcb7b08 100644
  	esdeadline = my_cpu->rtclock_timer.queue.earliest_soft_deadline;
  	ehdeadline = my_cpu->rtclock_timer.deadline;
 diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
-index a28deda3..792fc5c9 100644
+index a28deda3..da3e0938 100644
 --- a/osfmk/i386/pmap_x86_common.c
 +++ b/osfmk/i386/pmap_x86_common.c
 @@ -27,6 +27,7 @@
@@ -1117,7 +1624,25 @@ index a28deda3..792fc5c9 100644
  
  #include <vm/pmap.h>
  #include <vm/vm_map_xnu.h>
-@@ -662,8 +663,52 @@ pmap_enter_options_addr(
+@@ -233,6 +234,17 @@ pmap_nest(pmap_t grand, pmap_t subord, addr64_t va_start, uint64_t size)
+ 
+ 	PMAP_UNLOCK_EXCLUSIVE(grand);
+ 
++	if (linux64_hook) {
++		struct linux64_map_req req = {
++			.as_handle = (uint64_t)(uintptr_t)grand,
++			.va = (uint64_t)va_start,
++			.pa = (uint64_t)(uintptr_t)subord,
++			.size = size,
++			.prot = 0,
++		};
++		linux64_call(LINUX64_CALL_AS_MAP, &req);
++	}
++
+ 	PMAP_TRACE(PMAP_CODE(PMAP__NEST) | DBG_FUNC_END, KERN_SUCCESS);
+ 
+ 	return KERN_SUCCESS;
+@@ -662,8 +674,53 @@ pmap_enter_options_addr(
  	return pmap_enter_options(pmap, v, intel_btop(pa), prot, fault_type, flags, wired, options, arg, mapping_type);
  }
  
@@ -1152,6 +1677,7 @@ index a28deda3..792fc5c9 100644
 +	if (kr == KERN_SUCCESS && linux64_hook &&
 +	    (pmap == kernel_pmap || (uint64_t)vaddr < 0x0000800000000000ULL)) {
 +		struct linux64_map_req req = {
++			.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,
 +			.va = (uint64_t)vaddr,
 +			.pa = (uint64_t)pn << PAGE_SHIFT,
 +			.size = (flags & VM_MEM_SUPERPAGE) ? SUPERPAGE_SIZE : PAGE_SIZE,
@@ -1170,13 +1696,14 @@ index a28deda3..792fc5c9 100644
  	pmap_t          pmap,
  	vm_map_offset_t         vaddr,
  	ppnum_t                 pn,
-@@ -1345,6 +1390,16 @@ pmap_remove_range(
- {
- 	pmap_remove_range_options(pmap, start_vaddr, spte, epte,
- 	    PMAP_OPTIONS_REMOVE);
+@@ -1593,6 +1650,17 @@ update_counts:
+ 	if (num_unwired != 0) {
+ 		pmap_ledger_debit(pmap, task_ledgers.wired_mem, machine_ptob(num_unwired));
+ 	}
 +	if (linux64_hook && epte > spte &&
 +	    (pmap == kernel_pmap || (uint64_t)start_vaddr < 0x0000800000000000ULL)) {
 +		struct linux64_map_req req = {
++			.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,
 +			.va = (uint64_t)start_vaddr,
 +			.pa = 0,
 +			.size = (uint64_t)(epte - spte) * PAGE_SIZE,
@@ -1184,10 +1711,46 @@ index a28deda3..792fc5c9 100644
 +		};
 +		linux64_call(LINUX64_CALL_KUNMAP, &req);
 +	}
+ 	return;
  }
  
- static void
-@@ -2423,6 +2478,17 @@ pmap_map_bd(
+@@ -1892,6 +1960,15 @@ pmap_page_protect_options(
+ 				}
+ 				pmap_store_pte(is_ept, pte, new_pte_value);
+ 			}
++			if (linux64_hook && !is_ept &&
++			    (pmap == kernel_pmap || (uint64_t)vaddr < 0x0000800000000000ULL)) {
++				struct linux64_map_req req = {
++					.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,
++					.va = (uint64_t)vaddr,
++					.size = PAGE_SIZE,
++				};
++				linux64_call(LINUX64_CALL_KUNMAP, &req);
++			}
+ 
+ #if TESTING
+ 			if (pmap->stats.resident_count < 1) {
+@@ -1992,6 +2069,19 @@ pmap_page_protect_options(
+ 			}
+ 
+ 			pmap_update_pte(is_ept, pte, PTE_WRITE(is_ept), 0, true);
++			if (linux64_hook && !is_ept &&
++			    (pmap == kernel_pmap || (uint64_t)vaddr < 0x0000800000000000ULL)) {
++				struct linux64_map_req req = {
++					.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,
++					.va = (uint64_t)vaddr,
++					.pa = (uint64_t)pn << PAGE_SHIFT,
++					.size = PAGE_SIZE,
++					.prot = LINUX64_PROT_READ |
++					    ((*pte & INTEL_PTE_NX) ? 0 : LINUX64_PROT_EXEC) |
++					    ((pmap != kernel_pmap) ? LINUX64_PROT_USER : 0),
++				};
++				linux64_call(LINUX64_CALL_KMAP, &req);
++			}
+ 			if (options & PMAP_OPTIONS_NOFLUSH) {
+ 				PMAP_UPDATE_TLBS_DELAYED(pmap, vaddr, vaddr + PAGE_SIZE, (pmap_flush_context *)arg);
+ 			} else {
+@@ -2423,6 +2513,17 @@ pmap_map_bd(
  		virt += PAGE_SIZE;
  		caddr += PAGE_SIZE;
  	}
@@ -1244,6 +1807,21 @@ index c225b1e8..69595c24 100644
  	__asm__ volatile ("mov %0, %%cr3" : : "r" (base | pcid | ( (preserve) << 63) ));
  }
  
+diff --git a/osfmk/i386/trap.c b/osfmk/i386/trap.c
+index 080bc9d2..1e0339bf 100644
+--- a/osfmk/i386/trap.c
++++ b/osfmk/i386/trap.c
+@@ -1178,7 +1178,9 @@ user_trap(
+ 		thread_reset_pcs_will_fault(thread);
+ 	}
+ 
+-	pal_sti();
++	if (!linux64_hook) {
++		pal_sti();
++	}
+ 
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_TRACE,
+ 	    (MACHDBG_CODE(DBG_MACH_EXCP_UTRAP_x86, type)) | DBG_FUNC_NONE,
 diff --git a/osfmk/i386/trap.h b/osfmk/i386/trap.h
 index 1a6a68e0..b7e295d8 100644
 --- a/osfmk/i386/trap.h
@@ -1323,21 +1901,74 @@ index 504b3fa7..963a1699 100644
  	read_random_generate(buffer, numbytes);
  }
 diff --git a/osfmk/x86_64/idt64.s b/osfmk/x86_64/idt64.s
-index f96a481e..9051e376 100644
+index f96a481e..2997a147 100644
 --- a/osfmk/x86_64/idt64.s
 +++ b/osfmk/x86_64/idt64.s
-@@ -1401,6 +1401,11 @@ L_dr7_island:
+@@ -1401,6 +1401,12 @@ L_dr7_island:
   * Control is passed here to return to user.
   */ 
  Entry(return_to_user)
 +	cmpq	$0, EXT(linux64_hook)(%rip)
 +	jz	1f
++	movq	%gs:CPU_KERNEL_STACK, %rsp
 +	movq	%r15, %rdi
 +	call	EXT(linux64_x86_return_to_user)
 +1:
  	TIME_TRAP_UEXIT
  
  Entry(ret_to_user)
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index 1827a788..4442cc79 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -94,6 +94,7 @@
+ #include <libkern/OSAtomic.h>
+ 
+ #include <mach/machine/vm_types.h>
++#include <linux64/linux64.h>
+ 
+ #include <mach/boolean.h>
+ #include <kern/thread.h>
+@@ -1788,6 +1789,9 @@ pmap_destroy(pmap_t     p)
+ 		if (pmap_pcid_ncpus) {
+ 			pmap_destroy_pcid_sync(p);
+ 		}
++		if (linux64_hook && p != kernel_pmap) {
++			linux64_call2(LINUX64_CALL_AS_DESTROY, (uint64_t)(uintptr_t)p, 0);
++		}
+ 	}
+ 
+ 	PMAP_UNLOCK_EXCLUSIVE(p);
+@@ -1963,7 +1967,7 @@ pmap_protect_options(
+ 				vaddr_incr = I386_PGBYTES;
+ 			}
+ 
+-			for (; spte < epte; spte++) {
++			for (uint64_t pte_va = sva; spte < epte; spte++, pte_va += vaddr_incr) {
+ 				uint64_t clear_bits, set_bits;
+ 
+ 				if (!(*spte & PTE_VALID_MASK(is_ept))) {
+@@ -2002,6 +2006,20 @@ pmap_protect_options(
+ 
+ 				pmap_update_pte(is_ept, spte, clear_bits, set_bits, false);
+ 
++				if (linux64_hook && !is_ept) {
++					uint64_t pte_val = *spte;
++					struct linux64_map_req req = {
++						.va = pte_va,
++						.pa = (uint64_t)pte_to_pa(pte_val),
++						.size = vaddr_incr,
++						.prot = LINUX64_PROT_READ |
++						    ((pte_val & INTEL_PTE_WRITE) ? LINUX64_PROT_WRITE : 0) |
++						    ((pte_val & INTEL_PTE_NX) ? 0 : LINUX64_PROT_EXEC),
++						.as_handle = (map == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)map,
++					};
++					linux64_call(LINUX64_CALL_KMAP, &req);
++				}
++
+ 				DTRACE_VM3(set_pte, pmap_t, map, void *, cur_vaddr, uint64_t, *spte);
+ 				cur_vaddr += vaddr_incr;
+ 
 diff --git a/pexpert/gen/kcformat.c b/pexpert/gen/kcformat.c
 index a8100f09..ef8f7300 100644
 --- a/pexpert/gen/kcformat.c
