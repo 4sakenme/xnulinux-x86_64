@@ -1,0 +1,86 @@
+From: xnulinux <xnulinux@local>
+Subject: [PATCH] vkr: a shm resource held by its mapping is imported by that pointer
+
+vkAllocateMemory with VkImportMemoryResourceInfoMESA naming a shm resource the context holds by its mapping (an
+imported one, on Linux) imports that mapping with VK_EXT_external_memory_host, into a memory type the driver names for
+the pointer. xnudrmd makes such a resource of pages of the hosted system (gpu/xnu-drm), so the GPU uses those pages.
+The extension is listed to the guest driver although the protocol has none of its commands: it says that such imports
+work.
+
+---
+
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 7345b25e..fe6e6bea 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -447,11 +447,12 @@ vkr_fix_alloc_info_with_host_ptr_import(struct vkr_device *dev,
+ 
+ static bool
+ vkr_fix_import_info(struct vkr_context *ctx,
+-                    const struct vkr_physical_device *physical_dev,
++                    struct vkr_device *dev,
+                     VkMemoryAllocateInfo *alloc_info,
+                     void *prev_of_res_info,
+                     struct vkr_blob_mem_info *local_info)
+ {
++   const struct vkr_physical_device *physical_dev = dev->physical_device;
+    const VkImportMemoryResourceInfoMESA *res_info = vkr_pnext_get_next(prev_of_res_info);
+    struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
+    if (!res) {
+@@ -460,6 +461,32 @@ vkr_fix_import_info(struct vkr_context *ctx,
+       return false;
+    }
+ 
++   /* a shm resource held by its mapping is imported by that pointer: the GPU uses its pages */
++   if (res->fd_type == VIRGL_RESOURCE_FD_SHM && vkr_resource_is_mapped(res)) {
++      if (!physical_dev->EXT_external_memory_host || alloc_info->allocationSize > res->size)
++         return false;
++
++      VkMemoryHostPointerPropertiesEXT host_props = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
++      };
++      if (dev->GetMemoryHostPointerPropertiesEXT(
++             dev->base.handle.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++             res->u.data, &host_props) != VK_SUCCESS)
++         return false;
++      vkr_physical_device_mem_type_spoof(physical_dev, &host_props.memoryTypeBits);
++      if (!(host_props.memoryTypeBits & (1u << alloc_info->memoryTypeIndex)))
++         return false;
++
++      local_info->host_ptr = (VkImportMemoryHostPointerInfoEXT){
++         .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++         .pNext = res_info->pNext,
++         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++         .pHostPointer = res->u.data,
++      };
++      vkr_pnext_set_next(prev_of_res_info, &local_info->host_ptr);
++      return true;
++   }
++
+    if (!res->fd_valid)
+       return false;
+ 
+@@ -648,8 +675,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+       alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
+    if (prev_of_res_info) {
+       /* translate VkImportMemoryResourceInfoMESA into import info in place */
+-      if (!vkr_fix_import_info(ctx, physical_dev, alloc_info, prev_of_res_info,
+-                               &blob_info)) {
++      if (!vkr_fix_import_info(ctx, dev, alloc_info, prev_of_res_info, &blob_info)) {
+          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+          return;
+       }
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 3ecfb755..b3bf45d1 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -347,6 +347,9 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          if (props->specVersion > spec_ver)
+             props->specVersion = spec_ver;
+          exts[advertised_count++] = exts[i];
++      } else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host")) {
++         /* no command of it is in the protocol: the driver learns that shm resources are imported */
++         exts[advertised_count++] = exts[i];
+       }
+    }
+ 

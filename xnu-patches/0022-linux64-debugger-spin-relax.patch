@@ -1,0 +1,94 @@
+From: xnulinux
+Subject: [PATCH] linux64: relax debugger and stackshot spin loops so parked CPUs yield to Linux
+
+Hosted XNU runs with Linux interrupts masked on every CPU running it. Spinning
+macros (wait_for_event, cpu_pause) call linux64_spin_relax() every ~1 ms so
+Linux can service its interrupts and observe stop_run, but osfmk/arm/model_dep.c
+spins directly without either macro in DebuggerXCallEnter(), DebuggerXCallReturn()
+and wait_while_mp_kdp_trap() (called by DebuggerXCall()), and
+osfmk/kern/kern_stackshot.c defines loop_wait_noguard() (used by
+stackshot_aux_cpu_entry(), stackshot_panic_spin() and
+stackshot_cpu_signal_panic()) as a bare __builtin_arm_wfe().
+
+When DebuggerXCallEnter() halts the other CPUs and then panics (for example
+after a stackshot sync timeout), the panicking CPU leaves XNU while the
+remaining CPUs stay stuck in loop_wait_noguard() or wait_while_mp_kdp_trap()
+with Linux interrupts masked forever, stalling Linux RCU and
+smp_call_function_many_cond until the host wedges.
+
+Call linux64_spin_relax() in those loops when hosted so every CPU yields
+periodically to Linux and exits cleanly once the host sets stop_run.
+
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -28,6 +28,9 @@
+
+ #include <debug.h>
+ #include <mach_kdp.h>
++#if defined(__arm64__)
++#include <linux64/linux64.h>
++#endif
+ #include <kern/kern_stackshot.h>
+
+ #include <kern/thread.h>
+@@ -1176,6 +1179,11 @@ DebuggerXCallEnter(
+ 			current_mabs_time = mach_absolute_time();
+ 			sync_pending = os_atomic_load(&debugger_sync, acquire) -
+ 			    os_atomic_load(&panic_stop_count, acquire);
++#if defined(__arm64__)
++			if (__improbable(linux64_hook != 0 && sync_pending != 0)) {
++				linux64_spin_relax();
++			}
++#endif
+ 		} while ((sync_pending != 0) && (current_mabs_time < max_mabs_time));
+ 	}
+
+@@ -1338,6 +1346,11 @@ DebuggerXCallReturn(
+ 	while ((os_atomic_load_exclusive(&debug_cpus_spinning, acquire) != 0) &&
+ 	    (max_mabs_time == 0 || current_mabs_time < max_mabs_time)) {
+ 		__builtin_arm_wfe();
++#if defined(__arm64__)
++		if (__improbable(linux64_hook != 0)) {
++			linux64_spin_relax();
++		}
++#endif
+ 		current_mabs_time = mach_absolute_time();
+ 	}
+ 	os_atomic_clear_exclusive();
+@@ -1369,6 +1382,11 @@ wait_while_mp_kdp_trap(bool check_SIGPdebug)
+ 			break;
+ 		}
+ 		__builtin_arm_wfe();
++#if defined(__arm64__)
++		if (__improbable(linux64_hook != 0)) {
++			linux64_spin_relax();
++		}
++#endif
+ 	}
+ 	os_atomic_clear_exclusive();
+
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -35,6 +35,7 @@
+ #include <sys/errno.h>
+ #include <sys/stackshot.h>
+ #if defined(__arm64__)
+ #include <arm/cpu_internal.h>
++#include <linux64/linux64.h>
+ #endif /* __arm64__ */
+ #ifdef IMPORTANCE_INHERITANCE
+@@ -604,7 +605,12 @@
+ 	} while (0); /* end kcd_exit_on_error */
+
+ #if defined(__arm64__)
+-#define loop_wait_noguard() __builtin_arm_wfe()
++/*
++ * LINUX64 (xnulinux): a CPU waits here with the host's interrupts masked, for a CPU that may have left XNU (a panic
++ * in the CPU taking the stackshot ends its run). Every ~1 ms the host takes this CPU's interrupts and can end its
++ * run too (linux64_spin_relax).
++ */
++#define loop_wait_noguard() ({ __builtin_arm_wfe(); if (__improbable(linux64_hook != 0)) linux64_spin_relax(); })
+ #elif defined(__x86_64__)
+ #define loop_wait_noguard() __builtin_ia32_pause()
+ #else
+

@@ -17,14 +17,18 @@
 #include <linux/sched.h>
 #include <linux/smp.h>
 #include <linux/uaccess.h>
+#include <linux/delay.h>
+#include <linux/memremap.h>
 #include <linux/vmalloc.h>
 #include <asm/arch_timer.h>
 #include <asm/barrier.h>
 #include <asm/cpufeature.h>
 #include <asm/neon.h>
+#include <asm/simd.h>
 #include <asm/stacktrace.h>
 #include <asm/sysreg.h>
 #include <asm/tlbflush.h>
+#include <asm/virt.h>
 
 unsigned long fki_caps(void)
 {
@@ -147,10 +151,15 @@ static __always_inline void keys_write(const struct fki_pac_keys *k)
 
 void fki_fpsimd_forget(void)
 {
+#ifdef scoped_ksimd	/* 6.19 on: kernel_neon_begin() takes the caller's buffer (the change that brought scoped_ksimd()) */
 	struct user_fpsimd_state scratch;	/* where Linux would save a kernel-mode state over a context switch: none here */
 
 	kernel_neon_begin(&scratch);
 	kernel_neon_end(&scratch);
+#else
+	kernel_neon_begin();
+	kernel_neon_end();
+#endif
 }
 
 __attribute__((target("branch-protection=none"))) unsigned long fki_enter(const struct fki_pac_keys *foreign, struct fki_pac_keys *saved)
@@ -334,7 +343,8 @@ static int fki_carve_check(unsigned long base, unsigned long len)
 		pr_err("fki: carve-out [%#lx, %#lx) overflows physical address space\n", base, end);
 		return -EINVAL;
 	}
-	if (p_efi_mem_type && p_efi_mem_type(base) >= 0) {
+	/* (-ENOTSUPP: there is no firmware map to ask. An address the map does not have is no memory at all.) */
+	if (p_efi_mem_type && p_efi_mem_type(base) != -ENOTSUPP) {
 		unsigned long a;
 
 		for (a = base; a < end; a += SZ_2M) {
@@ -371,6 +381,69 @@ static int fki_carve_check(unsigned long base, unsigned long len)
 	return 0;
 }
 
+/* The carve-out with struct pages, kept until fki goes: a driver may still hold pages of an earlier run. */
+static struct dev_pagemap carve_pgmap;
+static void *carve_va;
+static DEFINE_SPINLOCK(carve_lock);
+static unsigned long carve_live;	/* bytes of it a foreign kernel has now */
+
+/* The foreign kernel's page at pa, with a reference; NULL for an address outside the carve-out it has now. */
+struct page *fki_foreign_page(unsigned long pa)
+{
+	struct page *pg = NULL;
+
+	spin_lock(&carve_lock);
+	if (!(pa & ~PAGE_MASK) && pa >= carve_base && pa - carve_base < carve_live) {
+		pg = pfn_to_page(PHYS_PFN(pa));
+		get_page(pg);
+	}
+	spin_unlock(&carve_lock);
+	return pg;
+}
+
+/* Whether the host holds the foreign kernel's page at pa (a mapping, a file, a driver's pin); -EFAULT as above. */
+int fki_foreign_held(unsigned long pa)
+{
+	int held = -EFAULT;
+
+	spin_lock(&carve_lock);
+	if (!(pa & ~PAGE_MASK) && pa >= carve_base && pa - carve_base < carve_live)
+		held = page_count(pfn_to_page(PHYS_PFN(pa))) > 1;
+	spin_unlock(&carve_lock);
+	return held;
+}
+
+static bool fki_carve_held(void)
+{
+	unsigned long pfn;
+
+	for (pfn = PHYS_PFN(carve_pgmap.range.start); pfn <= PHYS_PFN(carve_pgmap.range.end); pfn++)
+		if (page_count(pfn_to_page(pfn)) > 1)
+			return true;
+	return false;
+}
+
+static void *fki_carve_map(void)
+{
+	void *va;
+
+	if (carve_va)
+		return carve_va;
+	if (fki_carve_check(carve_base, carve_mb << 20))
+		return NULL;
+	carve_pgmap.type = MEMORY_DEVICE_GENERIC;
+	carve_pgmap.range.start = carve_base;
+	carve_pgmap.range.end = carve_base + ALIGN_DOWN(carve_mb << 20, SZ_2M) - 1;
+	carve_pgmap.nr_range = 1;
+	va = memremap_pages(&carve_pgmap, numa_node_id());
+	if (IS_ERR(va)) {
+		pr_warn("fki: no pages for the carve-out at %#lx (%ld)\n", carve_base, PTR_ERR(va));
+		return NULL;
+	}
+	carve_va = va;
+	return va;
+}
+
 int fki_contig_alloc(unsigned long size, struct fki_region *r)
 {
 	unsigned long n = 1;
@@ -386,7 +459,7 @@ int fki_contig_alloc(unsigned long size, struct fki_region *r)
 		err = fki_carve_check(carve_base, clen);
 		if (err)
 			return err;
-		va = memremap(carve_base, clen, MEMREMAP_WB);
+		va = fki_carve_map();
 		if (va) {
 			carve_used = true;
 			r->va = va;
@@ -394,6 +467,9 @@ int fki_contig_alloc(unsigned long size, struct fki_region *r)
 			memset(r->va, 0, r->size);
 			r->pa = carve_base;
 			r->handle = (void *)4UL;	/* bit 2: the carve-out */
+			spin_lock(&carve_lock);
+			carve_live = min(clen, (unsigned long)range_len(&carve_pgmap.range));
+			spin_unlock(&carve_lock);
 			return 0;
 		}
 		pr_warn("fki: carve-out at %#lx not mappable\n", carve_base);
@@ -416,7 +492,7 @@ int fki_contig_alloc(unsigned long size, struct fki_region *r)
 			r->pa = page_to_phys(pg);
 			r->size = cnt << PAGE_SHIFT;
 			r->handle = (void *)((unsigned long)pg | 1);
-			return 0;
+				return 0;
 		}
 	}
 	if (!p_alloc_contig)
@@ -438,7 +514,9 @@ EXPORT_SYMBOL(fki_contig_alloc);
 void fki_contig_free(struct fki_region *r)
 {
 	if ((unsigned long)r->handle == 4) {
-		memunmap(r->va);
+		spin_lock(&carve_lock);
+		carve_live = 0;
+		spin_unlock(&carve_lock);
 		carve_used = false;
 		return;
 	}
@@ -628,6 +706,22 @@ int fki_arch_init(void)
 {
 	int cpu;
 
+	/*
+	 * Two hosts are refused here, before a foreign kernel can be started on them (docs/hosted-service.md, 2.1):
+	 * - Linux at EL2, a bare-metal kernel with VHE. The foreign kernel is entered at Linux's own exception level and is
+	 *   built for EL1. kvm-arm.mode=nvhe on the command line keeps Linux at EL1; a guest is always there.
+	 * - no pointer authentication. fki_enter() switches the keys whatever fki_caps() said: without FEAT_PAuth (or with
+	 *   it hidden from this kernel) those registers are an undefined instruction, taken in the kernel with interrupts
+	 *   off on the first entry.
+	 */
+	if (is_kernel_in_hyp_mode()) {
+		pr_err("fki: Linux runs at EL2 (VHE) here and a foreign kernel needs it at EL1: boot with kvm-arm.mode=nvhe, or use a guest\n");
+		return -ENODEV;
+	}
+	if (!system_supports_address_auth()) {
+		pr_err("fki: no pointer authentication (FEAT_PAuth) on this CPU, or this kernel does not use it: the foreign kernel's entry switches its keys\n");
+		return -ENODEV;
+	}
 	for_each_possible_cpu(cpu) {
 		struct page *pg = alloc_pages(GFP_KERNEL, FKI_ALT_STACK_ORDER);
 
@@ -645,5 +739,15 @@ void fki_arch_exit(void)
 {
 	if (resv_pg && !resv_used)
 		p_cma_release(*p_cma_area, resv_pg, resv_cnt);
+	if (carve_va) {
+		unsigned int n = 0;
+
+		while (fki_carve_held()) {	/* a driver's pin outlives the file that gave it the page */
+			if (n++ % 100 == 0)
+				pr_warn("fki: the host still holds pages of the carve-out; waiting for them\n");
+			msleep(100);
+		}
+		memunmap_pages(&carve_pgmap);
+	}
 	fki_free_alt_stacks();
 }

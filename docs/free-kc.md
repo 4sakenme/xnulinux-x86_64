@@ -14,11 +14,14 @@ their install names change (otherwise their first page fails validation in every
 
 | Kext | From | Built as |
 |---|---|---|
-| XNU, `XnuCPU`, `XnuDisk`, `XnuDrm` | this repository | as for macOS (`vm-xnu-rebuild.sh`) |
+| XNU, `XnuCPU`, `XnuDisk`, `XnuDrm`, `XnuChan`, `XnuEthernet` | this repository | as for macOS (`vm-xnu-rebuild.sh`) |
 | `com.apple.kec.corecrypto` | xnulinux (`kexts/free/corecrypto`: Mbed TLS behind the corecrypto interface, `docs/corecrypto.md`) | |
 | `com.apple.kec.amfi` | PureDarwin's permissive AMFI stub | |
 | `com.apple.kec.pthread` | PureDarwin (Apple's libpthread kext) | |
 | `com.apple.iokit.IOStorageFamily`, `HFSEncodings`, `hfs` | PureDarwin (Apple's open-source projects) | |
+| `com.apple.iokit.IONetworkingFamily` | Apple open-source `IONetworkingFamily-188` (APSL-2.0) | |
+| `com.apple.kext.triggers` | Apple open-source `autofs-322` (CDDL-1.0 / APSL-2.0) | |
+| `com.apple.filesystems.nfs` | Apple open-source `NFS-343.100.5` (APSL-2.0 / BSD; NFSv2/v3/v4.0 client VFS) | |
 
 Every kext is compiled from source as arm64e with this kernel's own compile flags (`scripts/free-kc/kcc.py`), and
 linked into the collection by `scripts/kclink` the way xnulinux's own kexts are.
@@ -43,10 +46,12 @@ kernel has; and a kext's load tag.
    `nix build 'git+https://github.com/AFK-surf/PureDarwin?submodules=1&rev=b3b4b2812fdd1c5c251dc3089b5a1a9e00d29970#image-arm64-virt-minimal'` (PureDarwin's
    binary cache, https://hydra.lab004.dev, has its toolchain and what the fork did not change; the images there are
    upstream's).
-2. `scripts/mk-puredarwin-disk.sh root.tar.gz pd.img > pd.conf` (Mac) makes the HFS+ disk and prints its UUIDs.
+2. `scripts/mk-puredarwin-disk.sh root.tar.gz pd.img > pd.conf` (Linux, with `hfsprogs`, `gdisk` and the kernel's
+   `hfsplus` module, or a Mac) makes the HFS+ disk and prints its UUIDs.
 3. In the VM, after `scripts/vm-xnu-rebuild.sh`: `scripts/free-kc/build.sh`, which writes `/lib/firmware/xnu/kc-free.bin`.
 4. Boot it: `MAC_CONF=pd.conf DISK=pd.img IMAGE=xnu/kc-free.bin TRUSTCACHE= GPU=off scripts/xnulinux-boot.sh`. The console
-   (`CONSOLE_IN`) is PureDarwin's zsh. Its `halt` and `reboot` end the run.
+   (what root writes to `/dev/xnu-chan0`; its output is in the kernel log) is PureDarwin's zsh. Its `halt` and `reboot`
+   end the run.
 
 ## Apple's kexts, linked on the user's machine
 
@@ -54,18 +59,26 @@ What can be distributed is the kernel, xnulinux's own kexts and `kc-free.bin`. A
 Apple's kexts from their own copy of macOS into a collection of their own, and chooses which collection to boot with
 `IMAGE=` (`image=` of `xnu.ko`):
 
-1. In the VM, after `scripts/vm-xnu-rebuild.sh`: `scripts/apple-kc/package.sh KIT` writes the kit: the kernel,
-   xnulinux's kexts (objects and descriptions), `kc-free.bin`, and `kit.json` (the kernelcache it links, by sha256; the
-   Apple kexts to keep, `scripts/apple-kc/keep.txt`; the pointers to rebind, `scripts/apple-kc/rebind.txt`; AMFI's
-   platform version). Nothing of Apple's is in it.
-2. On the machine that runs `xnu.ko` (python3, and `lzfse` for Apple's LZFSE: `apt install lzfse`):
-   `scripts/apple-kc/link.sh KIT`. It reads macOS 27.2's `kernelcache.release.vma2` straight from Apple's IPSW (its URL
+1. Unpack `apple-kc-kit.tar.gz` from a version release. It contains the kernel, source-built kext objects and
+   descriptions, `kc-free.bin`, `kit.json` and the user-side linker. To make the kit in the VM, run
+   `scripts/apple-kc/package.sh KIT` after `scripts/vm-xnu-rebuild.sh`. The manifest records the kernelcache's
+   SHA-256, the kexts to keep, the pointers to rebind and AMFI's platform version.
+2. On the machine that runs `xnu.ko` (python3, and `lzfse` for Apple's LZFSE: `apt install lzfse`), run
+   `apple-kc-kit/scripts/apple-kc/link.sh apple-kc-kit` for the release kit, or `scripts/apple-kc/link.sh KIT`
+   from the checkout for a locally built kit. It reads macOS 27.2's `kernelcache.release.vma2` straight from Apple's IPSW (its URL
    is in `kit.json`; only that member is downloaded, with HTTP range requests), links the collection with
    `scripts/kclink` and installs it as `/lib/firmware/xnu/kc-apple.bin`. A second argument gives the
-   kernelcache instead: an IPSW or its URL, the IM4P, or that unpacked (`scripts/apple-kc/im4p.py`). The collection is
+   kernelcache instead: an IPSW or its URL, the IM4P, the kernelcache file of an installed macOS (an IMG4), or that
+   unpacked (`scripts/apple-kc/im4p.py`; a file that is cut short or damaged is refused). The collection is
    the one `vm-xnu-rebuild.sh` links from the same kernelcache, byte for byte. Another kernelcache is refused: the
    kernel's segment slots were laid out for that one.
 3. `IMAGE=xnu/kc-apple.bin scripts/xnulinux-boot.sh` boots macOS on it; `IMAGE=xnu/kc-free.bin` boots PureDarwin.
+
+The NFS client in that collection is not Apple's prelinked one but `com.apple.kext.triggers` and
+`com.apple.filesystems.nfs` from Apple's open sources, built as for `kc-free.bin` (`scripts/free-kc/lib.sh`, which both
+`vm-xnu-rebuild.sh` and `free-kc/build.sh` use) and in the kit with xnulinux's kexts. A kext kept from the kernelcache
+stays at its address there, and Apple's nfs sits inside the slot of the kernel's `__TEXT_EXEC` once the hosted kernel is
+larger than Apple's; a kext built from source goes wherever the linker places it.
 
 An auxiliary collection (Apple's kexts as a layer over `kc-free.bin`, chosen when `xnu.ko` loads) is not used: on arm64
 XNU takes one only from the booter, and adds its kexts only when macOS's `kernelmanagerd` asks, after the root (APFS)

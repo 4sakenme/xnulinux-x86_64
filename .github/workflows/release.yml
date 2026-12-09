@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: release
+"on":
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to GitHub Releases (run on an existing v* tag)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  metal-bundle:
+    uses: ./.github/workflows/metal-plugin.yml
+
+  apple-kc-kit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and package the kernel kit
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lzfse
+          dvm="$HOME/w/dvm"
+          mkdir -p "$(dirname "$dvm")"
+          git clone -q https://github.com/Droid-VM/macOS-DroidVM "$dvm"
+          git -C "$dvm" checkout -q 524d27bf57ae92375aa39e3a81e11727c08973ff
+          ipsw=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ipsw"]["url"])' \
+            "$dvm/configs/macos-27.2-26B123.json")
+          reference=$(mktemp -d)
+          trap 'rm -rf "$reference"' EXIT
+          python3 scripts/apple-kc/im4p.py "$ipsw" "$reference/kc27.bin"
+          KERNELCACHE_FOR_KIT="$reference/kc27.bin" bash scripts/vm-xnu-build.sh > "$RUNNER_TEMP/build.log" 2>&1 ||
+            { tail -80 "$RUNNER_TEMP/build.log"; exit 1; }
+          digest=$(sha256sum "$reference/kc27.bin")
+          rm -rf "$reference"
+          bash scripts/free-kc/build.sh > "$RUNNER_TEMP/free-kc.log" 2>&1 ||
+            { tail -60 "$RUNNER_TEMP/free-kc.log"; exit 1; }
+
+          kit="$RUNNER_TEMP/apple-kc-kit"
+          KERNELCACHE_SHA256="${digest%% *}" bash scripts/apple-kc/package.sh "$kit"
+          install -Dm755 scripts/apple-kc/link.sh "$kit/scripts/apple-kc/link.sh"
+          install -Dm755 scripts/apple-kc/im4p.py "$kit/scripts/apple-kc/im4p.py"
+          install -Dm644 scripts/kclink/kclink.py "$kit/scripts/kclink/kclink.py"
+          install -Dm644 scripts/kclink/kextld.py "$kit/scripts/kclink/kextld.py"
+          install -Dm644 scripts/kclink/macho.py "$kit/scripts/kclink/macho.py"
+          install -Dm755 scripts/kc-amfi-platform.py "$kit/scripts/kc-amfi-platform.py"
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+            -cf "$RUNNER_TEMP/apple-kc-kit.tar" -C "$RUNNER_TEMP" apple-kc-kit
+          python3 scripts/check-release-archive.py "$RUNNER_TEMP/apple-kc-kit.tar"
+          gzip -n "$RUNNER_TEMP/apple-kc-kit.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-kc-kit
+          path: ${{ runner.temp }}/apple-kc-kit.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [metal-bundle, apple-kc-kit]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release-assets-${{ github.ref }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: XnuCpuMetal.bundle
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: apple-kc-kit
+          path: ${{ runner.temp }}/release
+      - name: Check the release archives and write SHA256SUMS
+        run: |
+          release="$RUNNER_TEMP/release"
+          python3 scripts/check-release-archive.py "$release/XnuCpuMetal.bundle.tar.gz" "$release/apple-kc-kit.tar.gz"
+          cd "$release"
+          sha256sum XnuCpuMetal.bundle.tar.gz apple-kc-kit.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            ${{ runner.temp }}/release/XnuCpuMetal.bundle.tar.gz
+            ${{ runner.temp }}/release/apple-kc-kit.tar.gz
+            ${{ runner.temp }}/release/SHA256SUMS
+          if-no-files-found: error
+      - name: Publish the GitHub Release assets
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "Publishing requires a workflow run on an existing v* tag" >&2; exit 1 ;;
+          esac
+          assets=(XnuCpuMetal.bundle.tar.gz apple-kc-kit.tar.gz SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            existing=$(mktemp -d)
+            trap 'rm -rf "$existing"' EXIT
+            missing=()
+            for f in "${assets[@]}"; do
+              if gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir "$existing" >/dev/null 2>&1; then
+                if ! cmp -s "$f" "$existing/$f"; then
+                  echo "release $GITHUB_REF_NAME already has a different $f; cut a new tag instead of overwriting pinned assets" >&2
+                  exit 1
+                fi
+              else
+                missing+=("$f")
+              fi
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              gh release upload "$GITHUB_REF_NAME" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi

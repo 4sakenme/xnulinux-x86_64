@@ -6,6 +6,8 @@
 // this device, publishes its media, the GUID partition scheme finds the container partition and APFS mounts its volumes,
 // as on a Mac's internal SSD. I/O goes through the host: xnu.ko disk=, LINUX64_CALL_DISK_RW and _SIZE in
 // bsd/kern/linux64_host.c, done synchronously through a bounce buffer (the host reads and writes the file in Linux context).
+// A write returns once it is in Linux's page cache; a flush (doSynchronize: DKIOCSYNCHRONIZE, which F_FULLFSYNC and the file
+// systems' barriers come down to) has the host fsync the file, LINUX64_CALL_DISK_SYNC.
 // IOBlockStorageDevice.h declares some of its virtual methods (doLockUnlockMedia, reportLockability,
 // reportPollRequirements, doDiscard) only under TARGET_OS_OSX; the collection's IOStorageFamily is the macOS one, so
 // without it this class's vtable is three slots short of the family's and the family's calls land on the wrong methods
@@ -13,6 +15,7 @@
 #include <TargetConditionals.h>
 #undef TARGET_OS_OSX
 #define TARGET_OS_OSX 1
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -23,6 +26,7 @@
 
 extern "C" uint64_t linux64_disk_size(void);
 extern "C" long linux64_disk_rw(int write, void *buffer, unsigned long length, unsigned long offset);
+extern "C" long linux64_disk_sync(void);
 
 namespace {
 constexpr UInt64 kBlockSize = 512;          // the partition table's LBA size as the host tools wrote it
@@ -66,7 +70,7 @@ public:
     IOReturn reportWriteProtection(bool *protect) override { *protect = false; return kIOReturnSuccess; }
     IOReturn getWriteCacheState(bool *enabled) override { *enabled = false; return kIOReturnSuccess; }
     IOReturn setWriteCacheState(bool) override { return kIOReturnSuccess; }
-    IOReturn doSynchronize(UInt64, UInt64, IOStorageSynchronizeOptions) override { return kIOReturnSuccess; }
+    IOReturn doSynchronize(UInt64, UInt64, IOStorageSynchronizeOptions) override;
     IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nblks, IOStorageAttributes *attributes,
                               IOStorageCompletion *completion) override;
 };
@@ -99,6 +103,15 @@ bool XnuDisk::start(IOService *provider)
         protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, internal);
         device->setObject(kIOPropertyProductNameKey, product);
         device->setObject(kIOPropertyVendorNameKey, vendor);
+        IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+        OSData *medium = chosen ? OSDynamicCast(OSData, chosen->getProperty("disk-medium-type")) : nullptr;
+        if (medium && medium->getLength() > 1 && !((const char *)medium->getBytesNoCopy())[medium->getLength() - 1]) {
+            OSString *type = OSString::withCString((const char *)medium->getBytesNoCopy());
+            if (type)
+                device->setObject(kIOPropertyMediumTypeKey, type);
+            OSSafeReleaseNULL(type);
+        }
+        OSSafeReleaseNULL(chosen);
         setProperty(kIOPropertyProtocolCharacteristicsKey, protocol);
         setProperty(kIOPropertyDeviceCharacteristicsKey, device);
         OSSafeReleaseNULL(virt);
@@ -184,6 +197,17 @@ IOReturn XnuDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UIn
     }
     IOStorage::complete(completion, status, status == kIOReturnSuccess ? total : done);
     return kIOReturnSuccess;
+}
+
+// The whole file to stable storage, whatever range was asked (an fsync has no smaller unit). No lock: the bounce buffer is
+// not used, and reads and writes may go on meanwhile.
+IOReturn XnuDisk::doSynchronize(UInt64, UInt64, IOStorageSynchronizeOptions)
+{
+    long status = linux64_disk_sync();
+    if (status == 0)
+        return kIOReturnSuccess;
+    IOLog("XnuDisk: the host could not flush the disk (%ld)\n", status);
+    return kIOReturnIOError;
 }
 
 // Module start/stop for the collection's kext entry; the driver starts through IOKit matching.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Build fki.ko and xnu.ko against the newest generic arm64 Ubuntu kernel's headers (the host the project runs on:
-# Ubuntu 24.04 with its HWE kernel), and check that every source file names its license.
+# Ubuntu 24.04 with its HWE kernel), run fki's byte channels in user space (fki-ko/test/chan), and check that every
+# source file names its license.
 name: modules
 on:
   push:
@@ -21,10 +22,29 @@ jobs:
         run: make -C "$KDIR" M="$PWD/fki-ko" modules
       - name: xnu.ko
         run: make -C "$KDIR" M="$PWD/xnu-ko" KBUILD_EXTRA_SYMBOLS="$PWD/fki-ko/Module.symvers" modules
+      - name: ifacetest.ko
+        run: |
+          mkdir -p "$RUNNER_TEMP/iface/fki-ko"
+          cp fki-ko/test/iface/main.c fki-ko/test/iface/asm.S fki-ko/test/iface/Makefile "$RUNNER_TEMP/iface/"
+          cp fki-ko/fki.h "$RUNNER_TEMP/iface/fki-ko/"
+          make -C "$KDIR" M="$RUNNER_TEMP/iface" KBUILD_EXTRA_SYMBOLS="$PWD/fki-ko/Module.symvers" modules
+          test -e "$RUNNER_TEMP/iface/ifacetest.ko"
       - name: Module licenses
         run: |
           test "$(modinfo -F license fki-ko/fki.ko)" = GPL
           test "$(modinfo -F license xnu-ko/xnu.ko)" = Proprietary
+  chan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: fki's byte channels in user space (AddressSanitizer)
+        run: fki-ko/test/chan/run.sh
+  apple-kc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: scripts/apple-kc (package.sh, link.sh) on stand-ins for what they read
+        run: tests/apple-kc/run.sh
   spdx:
     runs-on: ubuntu-24.04
     steps:
@@ -34,3 +54,18 @@ jobs:
           missing=$(git ls-files '*.c' '*.h' '*.cpp' '*.mm' '*.m' '*.rs' '*.S' '*.s' '*.sh' '*.py' '*.metal' '*.comp' '*Makefile' |
             while read -r f; do head -3 "$f" | grep -q SPDX-License-Identifier || echo "$f"; done)
           [ -z "$missing" ] || { echo "no SPDX-License-Identifier:"; echo "$missing"; exit 1; }
+      - name: The repository names no external hypervisor project
+        # xnulinux meets a host only at fki.h (AGENTS.md). The name is split so that this file does not match itself.
+        run: |
+          name='l4''h'
+          paths=$(git ls-files -- ":(icase)*${name}*")
+          if [ -n "$paths" ]; then
+            printf '%s\n' "$paths"
+            echo "the name of an external project is in a path (above): host integrations live in their own project"; exit 1
+          fi
+          # -I: text files only (a short name matches bytes of the screenshots by chance); 1 is no match, above 1 an error
+          rc=0; git grep -n -i -I "$name" || rc=$?
+          if [ $rc = 0 ]; then
+            echo "the name of an external project is in the repository (above): host integrations live in their own project"; exit 1
+          fi
+          [ $rc = 1 ]

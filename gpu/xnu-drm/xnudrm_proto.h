@@ -26,6 +26,8 @@ enum xnudrm_op {
 	XNUDRM_UNMAP,		/* client, arg0 = map id */
 	XNUDRM_FENCE_WAIT,	/* client, arg0 = fence id, arg1 = timeout in ns (0: poll) -> status 0, -XNUDRM_ETIME */
 	XNUDRM_FENCE_CLOSE,	/* client, arg0 = fence id */
+	XNUDRM_GUEST_BLOB,	/* client; payload: struct xnudrm_range[], pages of the hosted system -> arg0 = GEM handle, arg1 = resource id */
+	XNUDRM_GUEST_BLOB_HELD,	/* payload: struct xnudrm_range[] -> arg0 = 1 while the host holds any of the pages */
 };
 
 struct xnudrm_hdr {

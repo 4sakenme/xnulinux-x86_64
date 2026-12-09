@@ -16,13 +16,9 @@ for any failed pipeline object ID, and log+ignore vkDestroyPipeline / vkCmdBindP
 on tombstones (and skip vk->DestroyPipeline(VK_NULL_HANDLE) on device teardown).
 
 ---
- src/venus/vkr_command_buffer.c |  7 +++
- src/venus/vkr_device.c         |  3 +-
- src/venus/vkr_pipeline.c       | 99 ++++++++++++++++++++++++++++++++++--
- 3 files changed, 105 insertions(+), 4 deletions(-)
 
 diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
-index f538922..497dd96 100644
+index 766c5c71..bb2dd16f 100644
 --- a/src/venus/vkr_command_buffer.c
 +++ b/src/venus/vkr_command_buffer.c
 @@ -4,6 +4,7 @@
@@ -33,7 +29,7 @@ index f538922..497dd96 100644
  
  #include "vkr_command_buffer_gen.h"
  
-@@ -143,6 +144,12 @@ static void
+@@ -145,6 +146,12 @@ static void
  vkr_dispatch_vkCmdBindPipeline(UNUSED struct vn_dispatch_context *dispatch,
                                 struct vn_command_vkCmdBindPipeline *args)
  {
@@ -47,24 +43,24 @@ index f538922..497dd96 100644
  }
  
 diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
-index c6a77b7..d42f83a 100644
+index 7dac42a7..bddad750 100644
 --- a/src/venus/vkr_device.c
 +++ b/src/venus/vkr_device.c
-@@ -206,7 +206,8 @@ vkr_device_object_destroy(struct vkr_context *ctx,
-       vk->DestroyRenderPass(device, obj->handle.render_pass, NULL);
-       break;
-    case VK_OBJECT_TYPE_PIPELINE:
--      vk->DestroyPipeline(device, obj->handle.pipeline, NULL);
-+      if (obj->handle.pipeline != VK_NULL_HANDLE)
-+         vk->DestroyPipeline(device, obj->handle.pipeline, NULL);
-       break;
-    case VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT:
-       vk->DestroyDescriptorSetLayout(device, obj->handle.descriptor_set_layout, NULL);
+@@ -269,7 +269,8 @@ vkr_device_object_destroy(struct vkr_context *ctx,
+          vk->DestroyRenderPass(device, obj->handle.render_pass, NULL);
+          break;
+       case VK_OBJECT_TYPE_PIPELINE:
+-         vk->DestroyPipeline(device, obj->handle.pipeline, NULL);
++         if (obj->handle.pipeline != VK_NULL_HANDLE)
++            vk->DestroyPipeline(device, obj->handle.pipeline, NULL);
+          break;
+       case VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT:
+          vk->DestroyDescriptorSetLayout(device, obj->handle.descriptor_set_layout, NULL);
 diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
-index 2ac0284..c873646 100644
+index 76709b9b..dfc0cdc9 100644
 --- a/src/venus/vkr_pipeline.c
 +++ b/src/venus/vkr_pipeline.c
-@@ -103,6 +103,32 @@ vkr_dispatch_vkMergePipelineCaches(UNUSED struct vn_dispatch_context *dispatch,
+@@ -105,6 +105,32 @@ vkr_dispatch_vkMergePipelineCaches(UNUSED struct vn_dispatch_context *dispatch,
                                         args->pSrcCaches);
  }
  
@@ -97,7 +93,7 @@ index 2ac0284..c873646 100644
  static void
  vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
                                         struct vn_command_vkCreateGraphicsPipelines *args)
-@@ -110,11 +136,34 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -113,11 +139,34 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
     struct vkr_context *ctx = dispatch->data;
     struct vkr_device *dev = vkr_device_from_handle(args->device);
     struct object_array arr;
@@ -133,7 +129,7 @@ index 2ac0284..c873646 100644
  }
  
  static void
-@@ -124,18 +173,50 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+@@ -128,18 +177,50 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
     struct vkr_context *ctx = dispatch->data;
     struct vkr_device *dev = vkr_device_from_handle(args->device);
     struct object_array arr;
@@ -185,4 +181,4 @@ index 2ac0284..c873646 100644
 +   vkr_pipeline_destroy_and_remove(ctx, args);
  }
  
- void
+ static void

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# what running the tests leaves behind
+__pycache__/

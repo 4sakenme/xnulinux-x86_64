@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 #include <drm/drm.h>
 #include <drm/virtgpu_drm.h>
@@ -52,9 +54,21 @@ static struct virgl_renderer_callbacks cbs = {
 
 int vg_init(void)
 {
-	int r = virgl_renderer_init(&cbs, VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER | VIRGL_RENDERER_NO_VIRGL, &cbs);
+	const rlim_t want = VG_RES + 2 * VG_CLIENTS + 64;
+	struct rlimit rl;
 	uint32_t ver = 0, size = 0;
+	int r;
 
+	/*
+	 * Every resource is a descriptor here (its memory's) and every client two, and a service starts with 1024 of them.
+	 * Before the render server starts: its processes get the same, and there a Vulkan driver takes what it takes for
+	 * each allocation (lavapipe: three descriptors).
+	 */
+	if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < want) {
+		rl.rlim_cur = rl.rlim_max < want ? rl.rlim_max : want;
+		setrlimit(RLIMIT_NOFILE, &rl);
+	}
+	r = virgl_renderer_init(&cbs, VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER | VIRGL_RENDERER_NO_VIRGL, &cbs);
 	if (r) { fprintf(stderr, "xnudrmd: virgl_renderer_init: %d\n", r); return -1; }
 	virgl_renderer_get_cap_set(CAPSET_VENUS, &ver, &size);
 	if (!size) { fprintf(stderr, "xnudrmd: virglrenderer has no Venus capset\n"); return -1; }
@@ -216,6 +230,7 @@ static int do_map(uint32_t c, struct xnudrm_hdr *h, uint8_t *out, uint32_t *outl
 	int r;
 
 	if (!rs || rs->client != c || !len) return -EINVAL;
+	if (rs->blob_mem == VIRTGPU_BLOB_MEM_GUEST) return -EPERM;	/* the client's own pages */
 	if (!rs->va) {
 		void *va = NULL;
 		uint64_t maplen = 0;
@@ -239,17 +254,24 @@ static int do_map(uint32_t c, struct xnudrm_hdr *h, uint8_t *out, uint32_t *outl
 	return 0;
 }
 
+static uint64_t now_ns(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
 /* No fence descriptor without the renderer's fence thread: poll. */
 static int fence_wait(uint32_t c, struct fence *f, uint64_t ns)
 {
-	int us = ns / 1000 > 50000 ? 50000 : (int)(ns / 1000);	/* at most 50 ms per host call */
+	/* at most 50 ms per host call, by the clock: a usleep(100) takes half as long again */
+	uint64_t end = now_ns() + (ns > 50000000 ? 50000000 : ns);
 
 	for (;;) {
 		virgl_renderer_context_poll(c);
 		if (f->state == 2) return 0;
-		if (us <= 0) return -XNUDRM_ETIME;
+		if (now_ns() >= end) return -XNUDRM_ETIME;
 		usleep(100);
-		us -= 100;
 	}
 }
 
@@ -283,6 +305,35 @@ void vg_serve(const struct xnudrm_hdr *h, const uint8_t *payload, struct xnudrm_
 		if (!open) { st = -EBADF; break; }
 		st = do_map(c, rh, rpayload, rlen);
 		break;
+	case XNUDRM_GUEST_BLOB: {
+		const struct xnudrm_range *rg = (const void *)payload;
+		uint32_t nr = h->payload_len / sizeof(*rg), id, i;
+		uint64_t size = 0;
+		int fd, r;
+		if (!open || clients[c] != 2 || !nr || h->payload_len % sizeof(*rg)) { st = -EINVAL; break; }
+		for (i = 0; i < nr; i++) size += rg[i].len;
+		for (id = 1; id < VG_RES && res[id].client; id++) ;
+		if (id == VG_RES) { st = -ENOMEM; break; }
+		if ((fd = xnudrmd_foreign(rg, nr)) < 0) { st = fd; break; }
+		struct virgl_renderer_resource_import_blob_args b = {
+			.res_handle = id, .blob_mem = VIRGL_RENDERER_BLOB_MEM_GUEST_VRAM, .fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM,
+			.fd = fd, .size = size,
+		};
+		if ((r = virgl_renderer_resource_import_blob(&b))) { close(fd); st = vgerr(r); break; }
+		virgl_renderer_ctx_attach_resource(c, id);
+		res[id] = (struct res){ .client = c, .blob_mem = VIRTGPU_BLOB_MEM_GUEST, .size = size };
+		rh->arg0 = rh->arg1 = id;
+		if (verbose) fprintf(stderr, "guest blob: client %u resource %u, %llu bytes in %u ranges\n", c, id, (unsigned long long)size, nr);
+		break;
+	}
+	case XNUDRM_GUEST_BLOB_HELD: {
+		int r;
+		if (!h->payload_len || h->payload_len % sizeof(struct xnudrm_range)) { st = -EINVAL; break; }
+		r = xnudrmd_foreign_held((const void *)payload, h->payload_len / sizeof(struct xnudrm_range));
+		if (r < 0) st = r;
+		else rh->arg0 = r;
+		break;
+	}
 	case XNUDRM_UNMAP:	/* the mapping stays until its resource goes (GEM_CLOSE) */
 		if (!open || !h->arg0 || h->arg0 >= VG_RES || res[h->arg0].client != c || !res[h->arg0].va) st = -EINVAL;
 		break;
