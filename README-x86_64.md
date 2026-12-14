@@ -34,17 +34,27 @@ Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linu
 
 > **Safety Note:** Never load `fki.ko` or `xnu.ko` on the host machine. All module tests run inside an isolated QEMU/KVM guest via `scripts/x86_64/run-kvm-test.sh`.
 
+Host packages (Ubuntu 24.04; `.github/workflows/x86_64.yml` runs these steps on every push): clang, lld and llvm 21
+(apt.llvm.org), `build-essential autoconf automake libtool pkg-config bison flex gawk unifdef tcsh uuid-dev libssl-dev
+libxml2-dev zstd cpio qemu-system-x86 hfsprogs parted`. XNU's generators need gawk, not mawk.
+
 ```bash
-# 1. Build Mach-O toolchain (ld64/mig wrappers) & XNU x86_64 kernel
+# 1. Build the Mach-O toolchain (cctools-port ld64, MIG) and fetch PureDarwin, all from source at pinned revisions
+bash scripts/x86_64/build-toolchain-x86_64.sh
+
+# 2. Build the XNU x86_64 kernel
 bash scripts/x86_64/build-xnu-x86_64.sh
 
-# 2. Build open-source Kernel Collection + all 6 bridge kexts
+# 3. Build open-source Kernel Collection + all 6 bridge kexts
 bash scripts/x86_64/build-kc-x86_64.sh
 
-# 3. Build minimal HFS+ root disk with Ring-3 /sbin/launchd smoke binary
+# 4. Fetch the guest's kernel (a pinned Ubuntu kernel, unpacked under build/; the guest boots it and the modules are
+#    built against its headers). Without these variables, the scripts use the host's /boot/vmlinuz-linux and modules.
+eval "$(bash scripts/x86_64/guest-kernel.sh)"; export GUEST_KERNEL GUEST_KDIR GUEST_MODULES
+
+# 5. Build minimal HFS+ root disk with Ring-3 /sbin/launchd smoke binary
 bash scripts/x86_64/mk-puredarwin-disk-x86_64.sh
 
-# 4. Verify xnu.ko symbol imports & boot in QEMU/KVM
-make -C xnu-ko check-imports
+# 6. Verify xnu.ko symbol imports & boot in QEMU/KVM
 KERNEL_IMAGE=build/kc-x86_64.bin DISK_IMAGE=build/puredarwin-x86_64.img bash scripts/x86_64/run-kvm-test.sh
 ```

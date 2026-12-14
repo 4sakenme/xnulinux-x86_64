@@ -8,6 +8,9 @@
  * swapgs in Ring 0) and reload Linux's original IDT before Linux code runs.
  */
 
+#include <linux/linkage.h>
+#include <asm/nospec-branch.h>
+
 #define MSR_GS_BASE 0xc0000101
 #define FKI_MAX_CPUS_MASK 0x1ff
 
@@ -275,3 +278,30 @@ fki_x86_user_exit_asm:
 	xorl	%eax, %eax
 	ret
 	.size	fki_x86_user_exit_fault_asm, . - fki_x86_user_exit_fault_asm
+
+/*
+ * fki_run_on_stack(fn, arg, top): fn(arg) on the stack below top (the CPU's alternate stack, when Linux has to run
+ * while the current stack is XNU's), then back on the caller's stack. It lives in this file because objtool cannot
+ * follow the stack switch and skips the file; its indirect call is CALL_NOSPEC because objtool refuses a bare
+ * `call *%rax` in a MITIGATION_RETPOLINE kernel (Ubuntu's, for one), which would also bypass the kernel's mitigation.
+ * It returns with a plain ret, as the rest of the file does: RET's jump to __x86_return_thunk is patched only where
+ * objtool lists it, and an unpatched one warns ("Unpatched return thunk in use") on the alternate stack.
+ */
+	.globl	fki_run_on_stack
+	.type	fki_run_on_stack, @function
+fki_run_on_stack:
+	endbr64
+	pushq	%rbp
+	movq	%rsp, %rbp
+	movq	%rsp, %r10
+	movq	%rdx, %rsp
+	andq	$-16, %rsp
+	subq	$8, %rsp
+	pushq	%r10
+	movq	%rdi, %rax
+	movq	%rsi, %rdi
+	CALL_NOSPEC rax
+	popq	%rsp
+	popq	%rbp
+	ret
+	.size	fki_run_on_stack, . - fki_run_on_stack

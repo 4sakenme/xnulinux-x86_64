@@ -7,8 +7,12 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 
+# The guest boots GUEST_KERNEL and the modules are built against GUEST_KDIR (scripts/x86_64/guest-kernel.sh makes a
+# pair that is not the host's); without them, the host's own kernel and headers.
 KVER=$(uname -r)
-if [ -d "/lib/modules/$KVER/build" ]; then
+if [ -n "${GUEST_KDIR:-}" ]; then
+	KDIR="$GUEST_KDIR"
+elif [ -d "/lib/modules/$KVER/build" ]; then
 	KDIR="/lib/modules/$KVER/build"
 elif [ -d "$ROOT/build/kheaders/usr/lib/modules/$KVER/build" ]; then
 	KDIR="$ROOT/build/kheaders/usr/lib/modules/$KVER/build"
@@ -127,7 +131,7 @@ timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
 	-enable-kvm -cpu host,+invtsc \
 	-m 6G -smp 2 -display none -no-reboot \
 	-serial "file:$LOG" \
-	-kernel /boot/vmlinuz-linux \
+	-kernel "${GUEST_KERNEL:-/boot/vmlinuz-linux}" \
 	-initrd "$INITRD" \
 	"${DRIVE_ARGS[@]}" \
 	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true

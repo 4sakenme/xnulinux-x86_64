@@ -686,8 +686,13 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	adt_prop_str(&a, "name", "defaults");
 	adt_node(&a, 1, 1); /* /efi */
 	adt_prop_str(&a, "name", "efi");
-	adt_node(&a, 1, 0); /* /efi/platform */
+	adt_node(&a, 3, 0); /* /efi/platform */
 	adt_prop_str(&a, "name", "platform");
+	/* tsc_init takes the TSC's rate from these when the hypervisor publishes none (KVM without invariant TSC, as when
+	 * nested under Hyper-V): it would otherwise read MSR_FLEX_RATIO and MSR_PLATFORM_INFO, which KVM does not
+	 * implement (#GP). The bus is the TSC, as in the boot args' FSBFrequency. */
+	adt_prop_u64(&a, "FSBFrequency", fki_counter_frequency());
+	adt_prop_u64(&a, "TSCFrequency", fki_counter_frequency());
 	if (a.err) {
 		xnu_logs("xnu: ADT overflow");
 		return -22;
@@ -731,7 +736,16 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	ba->FSBFrequency = fki_counter_frequency();
 
 	const char *cmd = (cmdline_extra && cmdline_extra[0]) ? cmdline_extra : "-v serial=3 debug=0x8";
-	x_memcpy(ba->CommandLine, cmd, x_strlen(cmd) + 1);
+	/* -nomt_core keeps XNU off the core PMU (osfmk/x86_64/cpc_x86_64.c), whatever else the boot args say: Linux owns
+	 * it (perf, the NMI watchdog), and a guest's PMU need not take what XNU writes there (a KVM guest on Granite Rapids
+	 * took a #GP in cpc_machine_regs_reset). */
+	static const char pmu_off[] = "-nomt_core ";
+	unsigned long n = x_strlen(cmd);
+	if (n > sizeof(ba->CommandLine) - sizeof(pmu_off))
+		n = sizeof(ba->CommandLine) - sizeof(pmu_off);
+	x_memcpy(ba->CommandLine, pmu_off, sizeof(pmu_off) - 1);
+	x_memcpy(ba->CommandLine + sizeof(pmu_off) - 1, cmd, n);
+	ba->CommandLine[sizeof(pmu_off) - 1 + n] = 0;
 
 	/* Wire LINUX64 symbols */
 	u64_t a_vstart = macho_sym(&xnu_img, "_vstart");

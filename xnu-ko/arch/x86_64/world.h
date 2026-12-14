@@ -17,6 +17,7 @@ struct xnu_world {
 	unsigned long long xnu_lstar;		/* 120 */
 	unsigned long long xnu_regs[6];		/* 128: rbx, rbp, r12, r13, r14, r15 */
 	unsigned long long xnu_rsp;		/* 176 */
+	unsigned long long xnu_xcr0;		/* 184: XNU's XCR0 while an upcall runs Linux code (0: none swapped) */
 };
 
 _Static_assert(__builtin_offsetof(struct xnu_world, linux_rsp) == 48, "xnu_world layout");
@@ -27,6 +28,7 @@ _Static_assert(__builtin_offsetof(struct xnu_world, linux_gs_base) == 80, "xnu_w
 _Static_assert(__builtin_offsetof(struct xnu_world, xnu_gs_base) == 88, "xnu_world layout");
 _Static_assert(__builtin_offsetof(struct xnu_world, xnu_regs) == 128, "xnu_world layout");
 _Static_assert(__builtin_offsetof(struct xnu_world, xnu_rsp) == 176, "xnu_world layout");
+_Static_assert(__builtin_offsetof(struct xnu_world, xnu_xcr0) == 184, "xnu_world layout");
 
 extern struct xnu_world xnu_W;
 extern struct xnu_world *xnu_worlds[];

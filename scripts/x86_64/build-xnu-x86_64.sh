@@ -26,6 +26,14 @@ done
 mkdir -p "$WRAP_DIR" "$XNU_OBJ" "$XNU_SYM" "$XNU_DST" "$FIREHOSE_DIR"
 
 # 1. Create minimal host/target wrappers
+# XNU's generators (bsd/kern/makesyscalls.sh, ...) are written for gawk: mawk, Debian's and Ubuntu's awk, prints their
+# \( escapes as is and init_sysent.c does not compile. awk is gawk for the build wherever the host's awk is.
+GAWK="$(command -v gawk || true)"
+if [ -z "$GAWK" ]; then
+    echo "ERROR: gawk not found (XNU's generators need it, not mawk)" >&2
+    exit 1
+fi
+ln -sf "$GAWK" "$WRAP_DIR/awk"
 cat > "$WRAP_DIR/sw_vers" <<'EOF'
 #!/bin/sh
 echo 11.3
@@ -114,7 +122,7 @@ done
 cat > "$WRAP_DIR/mig" <<EOF
 #!/bin/sh
 export MIGCOM="$TC_BIN/migcom"
-exec "$PD_DIR/tools/mig/mig.sh" "\$@"
+exec bash "$PD_DIR/tools/mig/mig.sh" "\$@"	# #!/bin/sh with bash arrays: dash (Debian's sh) cannot run it
 EOF
 chmod +x "$WRAP_DIR/mig"
 
@@ -153,7 +161,7 @@ done
 sed -i 's#/bin/pwd#pwd#g' "$XNU_SRC/Makefile"
 sed -i "s#/usr/local/osxcross/bin/xcrun#$WRAP_DIR/xcrun#g; s#/usr/bin/xcrun#$WRAP_DIR/xcrun#g" "$XNU_SRC/cmake/MakeInc.cmd.in"
 sed -i -E 's#(^|[[:space:]=])/(usr/)?bin/([A-Za-z_]+)#\1\3#g' "$XNU_SRC/cmake/MakeInc.cmd.in"
-sed -i '1s#.*#!/usr/bin/env bash#' "$XNU_SRC/cmake/make_symbol_aliasing.sh.in"
+sed -i '1s|.*|#!/usr/bin/env bash|' "$XNU_SRC/cmake/make_symbol_aliasing.sh.in"
 sed -i "1c#!$TC_BIN/tcsh -f" "$XNU_SRC/SETUP/config/doconf"
 sed -i "s#/usr/local/osxcross/bin/xcrun#$WRAP_DIR/xcrun#g; s#/usr/bin/xcrun#$WRAP_DIR/xcrun#g" "$PD_DIR/tools/mig/mig.sh"
 fi
@@ -205,12 +213,15 @@ cmake \
 
 if [ ! -f "$FIREHOSE_DIR/libfirehose_kernel.a" ]; then
 # 4. Export XNU headers first (needed to compile libfirehose_kernel.a)
+# Both makes run with SHELL=bash: XNU's makefiles compute the kernel's __HIB and __TEXT bases with bash's $[ ]
+# arithmetic in $(shell ...), which dash (Debian's and Ubuntu's sh) prints as garbage, and ld then fails with
+# "Section (__TEXT/__mach_header) overlaps fixed address section (__HIB/__common)".
 echo "Exporting XNU headers..."
 env -u CC -u CXX -u NM -u CTFCONVERT -u CTFMERGE -u CTFINSERT \
     LD="$TC_BIN/${TRIPLE}-ld" STRIP="$TC_BIN/${TRIPLE}-strip" \
     HOST_CC=/usr/bin/clang \
     PUREDARWIN_XNU_TAG="xnu-12377.121.6~1" \
-    make -j"$(nproc)" -C "$XNU_SRC" exporthdrs \
+    make -j"$(nproc)" -C "$XNU_SRC" exporthdrs SHELL="$BASH" \
     ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=RELEASE BUILD_LTO=0 \
     RC_DARWIN_KERNEL_VERSION=25.5.0 BUILD_WERROR=0 BUILD_DSYM=0 \
     PUREDARWIN_SKIP_SYMBOLSETS=1 DO_CTFMERGE=0 \
@@ -252,7 +263,7 @@ env -u CC -u CXX -u NM -u CTFCONVERT -u CTFMERGE -u CTFINSERT \
     LD="$TC_BIN/${TRIPLE}-ld" STRIP="$TC_BIN/${TRIPLE}-strip" \
     HOST_CC=/usr/bin/clang \
     PUREDARWIN_XNU_TAG="xnu-12377.121.6~1" \
-    make -j"$(nproc)" -C "$XNU_SRC" install \
+    make -j"$(nproc)" -C "$XNU_SRC" install SHELL="$BASH" \
     ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=RELEASE BUILD_LTO=0 \
     RC_DARWIN_KERNEL_VERSION=25.5.0 BUILD_WERROR=0 BUILD_DSYM=0 \
     PUREDARWIN_SKIP_SYMBOLSETS=1 DO_CTFMERGE=0 \

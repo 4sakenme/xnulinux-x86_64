@@ -28,6 +28,8 @@
 	.extern fki_x86_cr3_write
 	.extern fki_x86_gs_read
 	.extern fki_x86_gs_write
+	.extern fki_x86_xcr0_to_linux
+	.extern fki_x86_xcr0_write
 	.extern xnu_hook
 
 	.globl	xnu_world_call
@@ -145,6 +147,9 @@ xnu_world_upcall:
 	movq	64(%r15), %rdi
 	call	fki_x86_cr3_write
 4:
+	/* Linux's XCR0 for xnu_hook (XNU's may lack what Linux code uses, e.g. AVX-512) */
+	call	fki_x86_xcr0_to_linux
+	movq	%rax, 184(%r15)		/* xnu_xcr0 */
 	movq	%r12, %rdi
 	movq	%r13, %rsi
 	movq	%r14, %rdx
@@ -155,6 +160,8 @@ xnu_world_upcall:
 	jmp	xnu_world_abort
 5:
 	movq	%rax, %r12		/* preserve hook return (0) across cr3/gs writes */
+	movq	184(%r15), %rdi		/* XNU's XCR0 back */
+	call	fki_x86_xcr0_write
 	/* Restore XNU CR3 and GS_BASE */
 	movq	72(%r15), %rdi
 	testq	%rdi, %rdi

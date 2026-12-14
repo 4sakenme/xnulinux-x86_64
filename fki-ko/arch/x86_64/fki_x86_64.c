@@ -240,6 +240,33 @@ void fki_x86_gs_write(fki_u64 gs)
 }
 EXPORT_SYMBOL(fki_x86_gs_write);
 
+/*
+ * Linux's XCR0 for Linux code reached from XNU's world (a host call), which XNU has left with its own: that code, and
+ * the interrupts and softirqs it lets in, may use any state component Linux enabled (AVX-512's blake2s for the RNG
+ * took #UD under XNU's). Returns XNU's XCR0 for fki_x86_xcr0_write on the way back, 0 when there is nothing to swap.
+ * Called with Linux's GS_BASE back.
+ */
+fki_u64 fki_x86_xcr0_to_linux(void)
+{
+	int cpu = raw_smp_processor_id();
+	u64 xnu;
+
+	if (!(native_read_cr4() & X86_CR4_OSXSAVE) || cpu >= FKI_X86_MAX_CPUS || !fki_x86_linux_xcr0[cpu])
+		return 0;
+	xnu = fki_xgetbv0();
+	if (xnu != fki_x86_linux_xcr0[cpu])
+		fki_xsetbv0(fki_x86_linux_xcr0[cpu]);
+	return xnu;
+}
+EXPORT_SYMBOL(fki_x86_xcr0_to_linux);
+
+void fki_x86_xcr0_write(fki_u64 xcr0)
+{
+	if (xcr0 && fki_xgetbv0() != xcr0)
+		fki_xsetbv0(xcr0);
+}
+EXPORT_SYMBOL(fki_x86_xcr0_write);
+
 fki_u64 fki_x86_fs_read(void)
 {
 	u64 v;
@@ -640,26 +667,7 @@ EXPORT_SYMBOL(fki_x86_run_user);
 static void *fki_alt_stack[NR_CPUS];
 #define FKI_ALT_STACK_ORDER get_order(2 * THREAD_SIZE)
 
-asm(
-"	.pushsection .text\n"
-"	.type	fki_run_on_stack, @function\n"
-"fki_run_on_stack:\n"
-"	endbr64\n"
-"	pushq	%rbp\n"
-"	movq	%rsp, %rbp\n"
-"	movq	%rsp, %r10\n"
-"	movq	%rdx, %rsp\n"
-"	andq	$-16, %rsp\n"
-"	subq	$8, %rsp\n"
-"	pushq	%r10\n"
-"	movq	%rdi, %rax\n"
-"	movq	%rsi, %rdi\n"
-"	call	*%rax\n"
-"	popq	%rsp\n"
-"	popq	%rbp\n"
-"	ret\n"
-"	.size	fki_run_on_stack, . - fki_run_on_stack\n"
-"	.popsection\n");
+/* fki_idt_x86_64.S: fn(arg) on the stack below top */
 void fki_run_on_stack(void (*fn)(void *), void *arg, void *top);
 
 void fki_arch_linux_runs(void (*fn)(void *), void *arg)

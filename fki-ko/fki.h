@@ -213,6 +213,8 @@ fki_u64 fki_x86_cr3_read(void);
 void fki_x86_cr3_write(fki_u64 cr3);
 fki_u64 fki_x86_gs_read(void);
 void fki_x86_gs_write(fki_u64 gs);
+fki_u64 fki_x86_xcr0_to_linux(void);
+void fki_x86_xcr0_write(fki_u64 xcr0);
 fki_u64 fki_x86_fs_read(void);
 void fki_x86_fs_write(fki_u64 fs);
 int fki_x86_pml4_set(unsigned int idx, fki_u64 desc);
