@@ -1,0 +1,37 @@
+Core 2 (Penryn): take the TSC frequency the loader publishes
+
+XNU derived the TSC rate on Penryn from IA32_PERF_STS times FSBFrequency, while the
+default Intel case already prefers a published TSCFrequency. xnu.ko publishes the measured
+TSC rate for both, so under KVM a Core 2 guest ran its clock 4x off (TSC "16 GHz").
+
+--- a/osfmk/i386/tsc.c	2026-12-16 09:12:36.490258850 -0500
++++ b/osfmk/i386/tsc.c	2026-12-16 09:12:36.513087350 -0500
+@@ -489,12 +489,26 @@
+ 	}
+ 	case CPUFAMILY_INTEL_PENRYN: {
+ 		uint64_t        prfsts;
++		uint64_t        tsc_freq;
++
++		busFreq = EFI_get_frequency("FSBFrequency");
++		tsc_freq = EFI_get_frequency("TSCFrequency");
++		if (tsc_freq != 0 && busFreq != 0) {
++			/*
++			 * As in the default case: a measured TSC frequency from the
++			 * bootloader wins over IA32_PERF_STS, whose ratio a hypervisor
++			 * or a hosted loader may not match to the FSB it publishes.
++			 */
++			tscGranularity = tsc_freq / busFreq;
++			if (tscGranularity == 0) {
++				tscGranularity = 1;
++			}
++			break;
++		}
+ 
+ 		prfsts = rdmsr64(IA32_PERF_STS);
+ 		tscGranularity = (uint32_t)bitfield(prfsts, 44, 40);
+ 		N_by_2_bus_ratio = (prfsts & bit(46)) != 0;
+-
+-		busFreq = EFI_get_frequency("FSBFrequency");
+ 	}
+ 	}
+ 

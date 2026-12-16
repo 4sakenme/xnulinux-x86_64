@@ -1,0 +1,21 @@
+x86_64: end the kernel frame chain at hosted return_to_user
+
+Hosted, return_to_user resets rsp to the top of the thread's kernel stack and calls linux64_x86_return_to_user, which
+runs the thread's user code and its system calls in a loop, all on that stack. rbp was left as it came, often a frame
+of an earlier pass through the same stack, so the chain of saved frame pointers ran in a circle (return_to_user,
+linux64_x86_return_to_user, return_to_user...). Walkers that only check the stack bounds then never end: vm_tag_bt
+(every IOMemoryTag / kext allocation without a name looks for its caller this way) spun with interrupts off, which hung
+Tahoe Recovery's multi-user boot in an IOKit registry call and shows as an RCU stall in kernel_text_contains. Clear rbp
+so the chain ends there, as at a thread's first frame.
+
+diff -u a/osfmk/x86_64/idt64.s b/osfmk/x86_64/idt64.s
+--- a/osfmk/x86_64/idt64.s	2026-12-16 10:07:42.062505662 -0500
++++ b/osfmk/x86_64/idt64.s	2026-12-16 10:07:42.062926962 -0500
+@@ -1404,6 +1404,7 @@
+ 	cmpq	$0, EXT(linux64_hook)(%rip)
+ 	jz	1f
+ 	movq	%gs:CPU_KERNEL_STACK, %rsp
++	xorl	%ebp, %ebp		/* the frame chain ends here: rbp may still point at an older frame of this stack */
+ 	movq	%r15, %rdi
+ 	call	EXT(linux64_x86_return_to_user)
+ 1:

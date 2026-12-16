@@ -29,3 +29,4 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size);
 void xnu_as_switch_x86_64(u64_t as_handle);
 void xnu_as_destroy_x86_64(u64_t as_handle);
 int xnu_as_nest_x86_64(u64_t grand_handle, u64_t subord_handle, u64_t va_start, u64_t size);
+void xnu_as_unnest_x86_64(u64_t handle, u64_t va, u64_t size);

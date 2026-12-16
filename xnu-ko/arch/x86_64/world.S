@@ -5,11 +5,13 @@
  */
 
 /*
- * Locate this CPU's xnu_world pointer using RDTSCP (ECX = TSC_AUX, low 8 bits = CPU).
- * Clobbers rax, rcx, rdx. Result in reg.
+ * Locate this CPU's xnu_world pointer by CPU number: the limit of Linux's CPUNODE segment (selector 0x7b, checked
+ * by fki.ko), as vgetcpu reads it. Unlike RDTSCP, LSL is on every x86-64 CPU, and it needs no %gs.
+ * Clobbers rcx. Result in reg.
  */
 .macro GET_WORLD reg
-	rdtscp
+	movl	$0x7b, %ecx
+	lsl	%ecx, %ecx
 	andl	$0xff, %ecx
 	leaq	xnu_worlds(%rip), \reg
 	movq	(\reg,%rcx,8), \reg
@@ -210,6 +212,7 @@ xnu_fault_tramp:
 	pushq	%r14
 	pushq	%r15
 	movq	%rsp, %rbp
+	movq	%rbp, %rdi		/* the frame: how xnu_fault_deferred finds this thread's fault */
 	andq	$-16, %rsp
 	call	xnu_fault_deferred
 	movq	%rbp, %rsp

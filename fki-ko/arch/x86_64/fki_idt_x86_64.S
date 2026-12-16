@@ -10,6 +10,7 @@
 
 #include <linux/linkage.h>
 #include <asm/nospec-branch.h>
+#include <asm/segment.h>
 
 #define MSR_GS_BASE 0xc0000101
 #define FKI_MAX_CPUS_MASK 0x1ff
@@ -19,6 +20,7 @@
 	.extern fki_x86_xnu_gs
 	.extern fki_x86_orig_idtr
 	.extern fki_x86_shadow_idtr
+	.extern fki_x86_shadow_idtr_cpu
 	.extern fki_x86_orig_handlers
 	.extern fki_x86_fault_cb
 	.extern fki_x86_exc_dispatch
@@ -64,7 +66,8 @@ fki_idt_vec_\vec:
 	shlq	$32, %rdx
 	orq	%rax, %rdx
 	movq	%rdx, %rdi
-	rdtscp				/* ecx = TSC_AUX (cpu in low 12 bits) */
+	movl	$__CPUNODE_SEG, %ecx	/* ecx = this CPU: the limit of Linux's CPUNODE segment (vgetcpu's LSL; */
+	lsl	%ecx, %ecx		/* no RDTSCP, which CPUs before Nehalem lack, and no %gs) */
 	andl	$FKI_MAX_CPUS_MASK, %ecx
 	leaq	fki_x86_xnu_gs(%rip), %rdx
 	movq	%rdi, (%rdx,%rcx,8)
@@ -94,16 +97,20 @@ fki_idt_vec_\vec:
 	call	fki_x86_exc_dispatch
 	testl	%eax, %eax
 	jnz	2f
-	/* Handled by XNU: restore XNU MSR_GS_BASE & Shadow IDT, then iretq. */
-	rdtscp
+	/* Handled by XNU: restore XNU MSR_GS_BASE & this CPU's Shadow IDT, then iretq. */
+	movl	$__CPUNODE_SEG, %ecx
+	lsl	%ecx, %ecx
 	andl	$FKI_MAX_CPUS_MASK, %ecx
+	movl	%ecx, %esi		/* rsi is restored below */
 	leaq	fki_x86_xnu_gs(%rip), %rdx
 	movq	(%rdx,%rcx,8), %rax
 	movq	%rax, %rdx
 	shrq	$32, %rdx
 	movl	$MSR_GS_BASE, %ecx
 	wrmsr
-	lidt	fki_x86_shadow_idtr(%rip)
+	shlq	$4, %rsi
+	leaq	fki_x86_shadow_idtr_cpu(%rip), %rdx
+	lidt	6(%rdx,%rsi)		/* fki_x86_shadow_idtr_cpu[cpu].d: limit 0x1000 + cpu, as XNU's IDTs */
 	popq	%r11
 	popq	%r10
 	popq	%r9

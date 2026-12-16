@@ -49,6 +49,24 @@ static inline void fki_xsetbv0(u64 val)
 }
 struct desc_ptr fki_x86_orig_idtr;
 struct desc_ptr fki_x86_shadow_idtr;
+/*
+ * The shadow IDT as each CPU loads it: its limit is 0x1000 plus the CPU's number, as XNU sets each CPU's own IDT
+ * (cpu_desc_load in osfmk/i386/mp_desc.c). User space reads the CPU number from there with SIDT: libdispatch's
+ * per-CPU allocator magazines are indexed by the limit's low 12 bits, and with Linux's limit (0xfff) every process
+ * looked for magazine 4095, 32 GB past its heap, and died of SIGSEGV. The CPU never reads past vector 255, so the
+ * larger limit changes nothing else. 16 bytes each, the descriptor at offset 6 (fki_idt_x86_64.S loads it by index).
+ */
+struct fki_x86_idtr_slot {
+	u16 pad[3];
+	struct desc_ptr d;
+} __packed __aligned(16);
+struct fki_x86_idtr_slot fki_x86_shadow_idtr_cpu[FKI_X86_MAX_CPUS];
+static_assert(sizeof(struct fki_x86_idtr_slot) == 16, "fki_idt_x86_64.S indexes fki_x86_shadow_idtr_cpu by cpu << 4");
+
+static inline const struct desc_ptr *fki_x86_cpu_shadow_idtr(int cpu)
+{
+	return (cpu >= 0 && cpu < FKI_X86_MAX_CPUS) ? &fki_x86_shadow_idtr_cpu[cpu].d : &fki_x86_shadow_idtr;
+}
 unsigned long fki_x86_orig_handlers[32];
 int (*fki_x86_fault_cb)(unsigned long far, unsigned long esr, void *regs);
 
@@ -180,7 +198,7 @@ unsigned long fki_enter(const struct fki_pac_keys *foreign, struct fki_pac_keys 
 		if (native_read_cr4() & X86_CR4_OSXSAVE)
 			fki_x86_linux_xcr0[cpu] = fki_xgetbv0();
 	}
-	load_idt(&fki_x86_shadow_idtr);
+	load_idt(fki_x86_cpu_shadow_idtr(cpu));
 	return flags;
 }
 EXPORT_SYMBOL(fki_enter);
@@ -411,6 +429,12 @@ unsigned long fki_regs_reg(void *regs, unsigned int n)
 	case 3: return r->dx;
 	case 4: return r->bp;
 	case 5: return r->sp;
+	case 6: return r->cx;
+	case 7: return r->bx;
+	case 8: return r->r15;
+	case 9: return r->r14;
+	case 10: return r->r13;
+	case 11: return r->r12;
 	default: return 0;
 	}
 }
@@ -440,6 +464,12 @@ fki_u64 fki_phys_peek(fki_u64 pa)
 	return READ_ONCE(*(u64 *)phys_to_virt(pa & ~7ULL));
 }
 EXPORT_SYMBOL(fki_phys_peek);
+
+int fki_probe_read(void *dst, const void *src, unsigned long n)
+{
+	return copy_from_kernel_nofault(dst, src, n) ? -1 : 0;
+}
+EXPORT_SYMBOL(fki_probe_read);
 
 /* ---- contiguous memory and XNU kernel window ---- */
 
@@ -647,7 +677,7 @@ int fki_x86_run_user(struct fki_x86_user_frame *u)
 	wrmsrq(MSR_SYSCALL_MASK, 0x4700ULL);
 	fki_x86_user_frame_ptr = u;
 	WRITE_ONCE(fki_x86_in_user, 1);
-	load_idt(&fki_x86_shadow_idtr);
+	load_idt(fki_x86_cpu_shadow_idtr(smp_processor_id()));
 	wrmsrq(MSR_GS_BASE, u->gs_base);
 	fki_x86_user_enter_asm(u);
 	WRITE_ONCE(fki_x86_in_user, 0);
@@ -684,6 +714,13 @@ void fki_arch_linux_runs(void (*fn)(void *), void *arg)
 		fki_run_on_stack(fn, arg, (char *)fki_alt_stack[cpu] + THREAD_SIZE);
 	local_irq_restore(flags);
 }
+
+/*
+ * The shadow IDT stubs (fki_idt_x86_64.S), xnu.ko's world.S and XNU (linux64_cpu_slot) find their CPU as vgetcpu
+ * does without RDTSCP: LSL on Linux's CPUNODE segment, whose limit is the CPU number. XNU keeps Linux's GDT, and
+ * world.S and XNU use the selector's value (0x7b) as a constant.
+ */
+static_assert(__CPUNODE_SEG == 0x7b, "xnu.ko's world.S and XNU's linux64_cpu_slot use 0x7b for __CPUNODE_SEG");
 
 static void fki_read_apic_id(void *p)
 {
@@ -800,11 +837,16 @@ static void fki_init_shadow_idt(void)
 	}
 	fki_x86_shadow_idtr.size = fki_x86_orig_idtr.size;
 	fki_x86_shadow_idtr.address = (unsigned long)fki_shadow_idt;
+	for (i = 0; i < FKI_X86_MAX_CPUS; i++) {
+		fki_x86_shadow_idtr_cpu[i].d.size = 0x1000 + i;
+		fki_x86_shadow_idtr_cpu[i].d.address = (unsigned long)fki_shadow_idt;
+	}
 }
 
 int fki_arch_init(void)
 {
 	int cpu;
+
 
 	if (boot_cpu_has(X86_FEATURE_IBT)) {
 		u64 cet = 0;

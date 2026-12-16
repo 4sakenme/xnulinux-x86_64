@@ -1,0 +1,29 @@
+x86_64: pmap_unnest reaches the host's page tables
+
+The hosted pmap keeps a second copy of every user address space for the CPU to walk (xnu.ko's boot_x86_64.c). pmap_nest
+reached it (LINUX64_CALL_AS_MAP), pmap_unnest did not: XNU cleared the process's directory entries over the shared
+region, while the host copy kept pointing at the shared region's page-table pages. The host then answered a later
+mapping change in that range by taking a private snapshot of those tables, which stopped following XNU: when the shared
+region's pages were paged out or replaced, the process still mapped the old physical pages, now free and reused. A
+process writing through such a stale mapping corrupts whatever the page became (seen as pv_list/zone accounting panics
+and wild kernel pointers in Tahoe Recovery's multi-user boot, after ReportCrash's memory-limit corpse). pmap_unnest now
+calls LINUX64_CALL_AS_UNMAP with the grand pmap and the unnested range, and the host clears the same entries XNU does.
+
+--- a/osfmk/i386/pmap_x86_common.c	2026-12-16 11:17:18.696480408 -0500
++++ b/osfmk/i386/pmap_x86_common.c	2026-12-16 11:17:18.708489508 -0500
+@@ -314,6 +314,15 @@
+ 		vaddr += NBPDE;
+ 	}
+ 
++	if (linux64_hook) {
++		struct linux64_map_req req = {
++			.as_handle = (uint64_t)(uintptr_t)grand,
++			.va = (uint64_t)va_start,
++			.size = (uint64_t)(va_end - va_start),
++		};
++		linux64_call(LINUX64_CALL_AS_UNMAP, &req);
++	}
++
+ 	PMAP_UPDATE_TLBS(grand, va_start, va_end);
+ 
+ 	PMAP_UNLOCK_EXCLUSIVE(grand);

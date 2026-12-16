@@ -242,6 +242,43 @@ int xnu_as_nest_x86_64(u64_t grand_handle, u64_t subord_handle, u64_t va_start, 
 	return 0;
 }
 
+/*
+ * pmap_unnest: XNU clears the grand pmap's directory entries over the range (a nested 1 GiB entry at once), and enters pages
+ * afresh in the grand pmap afterwards. Do the same here, or the grand pmap keeps pointing at the shared region's tables.
+ */
+void xnu_as_unnest_x86_64(u64_t handle, u64_t va, u64_t size)
+{
+	unsigned long long *pml4 = get_user_pml4(handle, 0, 0);
+
+	if (!pml4)
+		return;
+	for (u64_t off = 0; off < size;) {
+		u64_t v = va + off;
+		u64_t pdpt_e, pd_e;
+		unsigned long long *pdpt, *pd;
+		unsigned int pdpt_idx = (unsigned int)((v >> 30) & 511);
+
+		if (v >= 0x0000800000000000ULL)
+			break;
+		pdpt_e = pml4[(v >> 39) & 511];
+		pdpt = (pdpt_e & 1ULL) ? kmap_pt_va(pdpt_e & 0x000ffffffffff000ULL) : 0;
+		if (!pdpt) {
+			off += 1ULL << 30;
+			continue;
+		}
+		pd_e = pdpt[pdpt_idx];
+		if (pd_e & PTE_NESTED) {
+			pdpt[pdpt_idx] = 0;
+			off += 1ULL << 30;
+			continue;
+		}
+		pd = (pd_e & 1ULL) ? kmap_pt_va(pd_e & 0x000ffffffffff000ULL) : 0;
+		if (pd)
+			pd[(v >> 21) & 511] = 0;
+		off += 0x200000ULL;
+	}
+}
+
 static unsigned long long *kmap_pt_alloc(u64_t *pa_out)
 {
 	unsigned int max_pages = (unsigned int)(kmap_pool.size >> 12);
@@ -317,25 +354,11 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 				pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 				if (!pd)
 					return -22;
-				if (pd_e & PTE_NESTED) {
-					u64_t new_pd_pa = 0;
-					unsigned long long *new_pd;
-					for (int i = 0; i < 512; i++) {
-						if (!(pd[i] & 1ULL)) {
-							u64_t tmp_pa = 0;
-							if (!kmap_pt_alloc(&tmp_pa))
-								return -12;
-							pd[i] = tmp_pa | 7ULL;
-						}
-					}
-					new_pd = kmap_pt_alloc(&new_pd_pa);
-					if (!new_pd)
-						return -12;
-					for (int i = 0; i < 512; i++)
-						new_pd[i] = (pd[i] & ~PTE_NESTED) | PTE_NESTED;
-					pdpt[pdpt_idx] = new_pd_pa | 7ULL;
-					pd = new_pd;
-				}
+				/*
+				 * A nested entry (the shared region) is the other pmap's table, shared as XNU's own tables share it:
+				 * write through it. A private copy would go stale when XNU changes the shared entry (pageout, COW),
+				 * leaving user mappings of pages XNU has freed and reused.
+				 */
 			}
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
@@ -349,16 +372,6 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 				if (!pt)
 					return -22;
-				if (pt_e & PTE_NESTED) {
-					u64_t new_pt_pa = 0;
-					unsigned long long *new_pt = kmap_pt_alloc(&new_pt_pa);
-					if (!new_pt)
-						return -12;
-					for (int i = 0; i < 512; i++)
-						new_pt[i] = pt[i];
-					pd[pd_idx] = new_pt_pa | 7ULL;
-					pt = new_pt;
-				}
 			}
 			pt_idx = (unsigned int)((v >> 12) & 511);
 			pt[pt_idx] = (xnu_img.region.pa + p) | pte_flags | 4ULL;
@@ -369,7 +382,42 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 			continue;
 		pdpt_idx = (unsigned int)((v >> 30) & 511);
 		if (pdpt_idx == 0) {
-			/* PDPT[0] is already 2M-mapped for XNU DRAM [0..boot_map). */
+			/*
+			 * PDPT[0] is 2M-mapped at boot for XNU DRAM [0..boot_map): virtual = KERNEL_BASE + physical, which is how the
+			 * kernel image is mapped. XNU's own allocations (kmem, zone pages) start right above the image, in the same
+			 * window, and are backed by whatever page the VM hands out: a mapping to any other page than the identity one
+			 * has to replace it, or the address stays on the wrong page, one somebody else owns.
+			 */
+			unsigned long long *kpd = kern_pd.va;
+			u64 ident = v - XNU_X86_KERNEL_BASE;
+
+			pd_idx = (unsigned int)((v >> 21) & 511);
+			pt_idx = (unsigned int)((v >> 12) & 511);
+			pt_e = kpd[pd_idx];
+			if (!(pt_e & 1ULL))
+				continue;
+			if (pt_e & (1ULL << 7)) {		/* still a 2M page */
+				u64 pt_pa = 0;
+
+				if (p == ident)
+					continue;		/* what is mapped already */
+				if (p >= xnu_img.region.size)
+					return -22;
+				pt = kmap_pt_alloc(&pt_pa);
+				if (!pt)
+					return -12;
+				for (int i = 0; i < 512; i++)
+					pt[i] = (xnu_img.region.pa + (((u64)pd_idx << 21) | ((u64)i << 12))) | 3ULL;	/* identity, RWX */
+				fki_window_set(&kpd[pd_idx], pt_pa | 3ULL);
+			} else {
+				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
+				if (!pt)
+					return -22;
+			}
+			last_slot = &pt[pt_idx];
+			/* the identity page keeps its RWX; anything else is mapped as XNU asked */
+			last_pte = (xnu_img.region.pa + p) | (p == ident ? 3ULL : pte_flags);
+			*last_slot = last_pte;
 			continue;
 		}
 		if (pdpt_idx >= 510)
@@ -446,14 +494,14 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 				continue;
 			pdpt_idx = (unsigned int)((v >> 30) & 511);
 			pd_e = pdpt[pdpt_idx];
-			if (!(pd_e & 1ULL) || (pd_e & PTE_NESTED))
+			if (!(pd_e & 1ULL))
 				continue;
 			pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 			if (!pd)
 				continue;
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
-			if (!(pt_e & 1ULL) || (pt_e & PTE_NESTED))
+			if (!(pt_e & 1ULL))
 				continue;
 			pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 			if (!pt)
@@ -465,7 +513,21 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 		if (v < XNU_X86_KERNEL_BASE || v >= XNU_X86_VA_HI)
 			continue;
 		pdpt_idx = (unsigned int)((v >> 30) & 511);
-		if (pdpt_idx == 0 || pdpt_idx >= 510)
+		if (pdpt_idx == 0) {
+			/* only what was replaced above: the rest of the window is the boot-time identity mapping */
+			unsigned long long *kpd = kern_pd.va;
+
+			pt_e = kpd[(v >> 21) & 511];
+			if ((pt_e & 1ULL) && !(pt_e & (1ULL << 7))) {
+				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
+				if (pt) {
+					last_slot = &pt[(v >> 12) & 511];
+					*last_slot = 0;
+				}
+			}
+			continue;
+		}
+		if (pdpt_idx >= 510)
 			continue;
 		if (!(pdpt_owned_mask[pdpt_idx >> 6] & (1ULL << (pdpt_idx & 63))))
 			continue;
