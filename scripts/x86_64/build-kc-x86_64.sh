@@ -188,7 +188,7 @@ python3 "$ROOT_DIR/scripts/free-kc/genspec.py" "$S" "$O" "$O/specs" \
 
 # 5. xnulinux bridge kexts
 N="$O/specs/corecrypto.json $O/specs/amfi.json $O/specs/pthread.json $O/specs/IOStorageFamily.json $O/specs/HFSEncodings.json $O/specs/hfs.json $O/specs/IONetworkingFamily.json $O/specs/IOHIDFamily.json $O/specs/IOGraphicsFamily.json"
-for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs; do
+for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs XnuSandbox; do
 	extra_inc=()
 	src=("$k.cpp")
 	spec="$ROOT_DIR/kexts/$k/$k.json"
@@ -204,6 +204,8 @@ for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs; do
 			--cflag="-include$F/compat/hid-compat.h" --cflag="-D__builtin_xnu_types_compatible(a,b)=1")
 	elif [ "$k" = "XnuTmpfs" ]; then
 		src=(XnuTmpfs.cpp tmpfs.c)   # the file system (C) and its IOKit registration
+	elif [ "$k" = "XnuSandbox" ]; then
+		src=(sandbox.c)   # a MAC policy: no IOKit class, started with the kext
 	elif [ "$k" = "XnuDisplay" ]; then
 		src=(XnuDisplay_x86_64.cpp)
 		spec="$ROOT_DIR/kexts/$k/XnuDisplay-x86_64.json"
