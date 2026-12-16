@@ -188,9 +188,9 @@ python3 "$ROOT_DIR/scripts/free-kc/genspec.py" "$S" "$O" "$O/specs" \
 
 # 5. xnulinux bridge kexts
 N="$O/specs/corecrypto.json $O/specs/amfi.json $O/specs/pthread.json $O/specs/IOStorageFamily.json $O/specs/HFSEncodings.json $O/specs/hfs.json $O/specs/IONetworkingFamily.json $O/specs/IOHIDFamily.json $O/specs/IOGraphicsFamily.json"
-for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay; do
+for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs; do
 	extra_inc=()
-	src="$k.cpp"
+	src=("$k.cpp")
 	spec="$ROOT_DIR/kexts/$k/$k.json"
 	if [ "$k" = "XnuDisk" ]; then
 		extra_inc=(-I "$E/IOStorageFamily/include")
@@ -202,15 +202,17 @@ for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay; do
 			-I "$E/IOHIDFamily/IOHIDSystem/IOKit/hidsystem" --after "$W/shim-inc" \
 			--drop-def IOKITSTATS -D IOKITSTATS=0 \
 			--cflag="-include$F/compat/hid-compat.h" --cflag="-D__builtin_xnu_types_compatible(a,b)=1")
+	elif [ "$k" = "XnuTmpfs" ]; then
+		src=(XnuTmpfs.cpp tmpfs.c)   # the file system (C) and its IOKit registration
 	elif [ "$k" = "XnuDisplay" ]; then
-		src="XnuDisplay_x86_64.cpp"
+		src=(XnuDisplay_x86_64.cpp)
 		spec="$ROOT_DIR/kexts/$k/XnuDisplay-x86_64.json"
 		extra_inc=(-I "$E/IOGraphicsFamily" -I "$E/IOGraphicsFamily/IOKit" -I "$E/IOHIDFamily/IOHIDSystem" \
 			-I "$E/IOHIDFamily/IOHIDSystem/IOKit/hidsystem" --after "$W/shim-inc" \
 			--drop-def IOKITSTATS -D IOKITSTATS=0 \
 			--cflag="-include$F/compat/iographics-compat.h" --cflag="-D__builtin_xnu_types_compatible(a,b)=1")
 	fi
-	( cd "$ROOT_DIR/kexts/$k" && $K "$O/$k" "${extra_inc[@]}" --after "$NETINC" "$src" )
+	( cd "$ROOT_DIR/kexts/$k" && $K "$O/$k" "${extra_inc[@]}" --after "$NETINC" "${src[@]}" )
 	python3 - "$spec" "$O/$k/objects.json" "$O/specs/$k.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

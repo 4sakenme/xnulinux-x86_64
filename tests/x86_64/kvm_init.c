@@ -78,9 +78,25 @@ int main(void)
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 
-	printf("=== KVM-INIT: loading /fki.ko ===\n");
+	/* XNU's memory (XNU_RAM_MB in run-kvm-test.sh): fki's carve-out holds it plus 256 MB for the kernel collection */
+	int ram_mb = 768;
+	int rfd = open("/xnu_ram_mb", O_RDONLY);
+	if (rfd >= 0) {
+		char rbuf[32];
+		ssize_t rn = read(rfd, rbuf, sizeof(rbuf) - 1);
+		close(rfd);
+		if (rn > 0) {
+			rbuf[rn] = '\0';
+			if (atoi(rbuf) >= 256)
+				ram_mb = atoi(rbuf);
+		}
+	}
+	char fki_args[96];
+	snprintf(fki_args, sizeof(fki_args), "carve_base=0x140000000 carve_mb=%d", ram_mb + 256);
+
+	printf("=== KVM-INIT: loading /fki.ko (%s) ===\n", fki_args);
 	fflush(stdout);
-	if (insmod_file("/fki.ko", "carve_base=0x140000000 carve_mb=1024") < 0)
+	if (insmod_file("/fki.ko", fki_args) < 0)
 		printf("FKI_INSMOD_FAILED\n");
 	if (access("/dev/xnu-hostcall", F_OK) == 0)
 		printf("=== KVM-INIT: /dev/xnu-hostcall ready ===\n");
@@ -147,8 +163,8 @@ int main(void)
 	char m2_buf[768];
 	if (has_disk) {
 		snprintf(m2_buf, sizeof(m2_buf),
-			 "mode=2 ram_mb=768 idle_max=%d disk=%s fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"%s\" image=xnu/kernel-m12.macho",
-			 idle_max, disk_dev, bootargs);
+			 "mode=2 ram_mb=%d idle_max=%d disk=%s fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"%s\" image=xnu/kernel-m12.macho",
+			 ram_mb, idle_max, disk_dev, bootargs);
 	} else {
 		snprintf(m2_buf, sizeof(m2_buf),
 			 "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho");
