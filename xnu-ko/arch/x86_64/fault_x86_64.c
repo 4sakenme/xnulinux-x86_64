@@ -9,6 +9,8 @@
 
 unsigned long (*xnu_kfault_recover)(unsigned long pc, unsigned long far, unsigned long esr);
 int (*xnu_kfault)(unsigned long far, unsigned long err);
+unsigned long xnu_last_fault_far;	/* the last #PF address, and whether it has been unmapped since */
+int xnu_last_fault_unmapped;
 
 #define XNU_FAULT_MAX_DEPTH 64	/* threads inside a deferred fault at once (vm_fault can block, and another thread can fault meanwhile) */
 #define XNU_TRAMP_FRAME 136	/* xnu_fault_tramp's frame: its RIP slot, RFLAGS and 15 registers, below the faulting rsp */
@@ -167,11 +169,19 @@ int xnu_fault_x86_64(unsigned long far, unsigned long esr, void *regs)
 	/* #PF (vec 14): deferred vm_fault resolution in XNU world (kernel or user copyio) */
 	if (vec == 14 && xnu_kfault &&
 	    (far < 0x0000800000000000ULL || (far >= XNU_X86_KERNEL_BASE && far < XNU_X86_VA_HI))) {
-		static unsigned long last_far;
 		static unsigned int repeats;
+		static unsigned long last_cr3;
+		unsigned long cr3 = fki_x86_cr3_read();
 
-		repeats = (far == last_far) ? repeats + 1 : 0;
-		last_far = far;
+		/*
+		 * The same address faulting again and again means vm_fault says it is mapped while the host's tables lack it.
+		 * Not when the page was unmapped in between: a process that frees a buffer and gets the same address for the
+		 * next one (syslogd receiving one out-of-line message after another) faults there each time, legitimately.
+		 */
+		repeats = (far == xnu_last_fault_far && cr3 == last_cr3 && !xnu_last_fault_unmapped) ? repeats + 1 : 0;
+		xnu_last_fault_far = far;
+		last_cr3 = cr3;
+		xnu_last_fault_unmapped = 0;
 		{
 			/* a kernel address XNU thinks is mapped but the host's tables lack: how often, and from where */
 			static unsigned int kva_faults;

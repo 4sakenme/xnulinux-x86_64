@@ -11,8 +11,44 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 #include <mach/kmod.h>
 #include <security/mac_policy.h>
+#include <libkern/libkern.h>
+
+/*
+ * security.mac.sandbox.sentinel: Sandbox.kext publishes a random string there, and the Security framework looks it up
+ * (sysctlbyname) while creating a keychain. Without it the creation is rolled back, the file deleted, and
+ * Tahoe Recovery's recoveryosd, which cannot get root's login keychain, reboots the machine. The oids are spelled out:
+ * this kernel's SYSCTL_NODE/SYSCTL_STRING add a startup linker-set entry, which a kext cannot carry.
+ */
+extern struct sysctl_oid_list sysctl__security_mac_children;
+static struct sysctl_oid_list sb_children;
+static char sb_sentinel[16];
+
+static struct sysctl_oid sb_node_oid = {
+	.oid_parent = &sysctl__security_mac_children,
+	.oid_number = OID_AUTO,
+	.oid_kind = CTLTYPE_NODE | CTLFLAG_RW | CTLFLAG_LOCKED,
+	.oid_arg1 = &sb_children,
+	.oid_name = "sandbox",
+	.oid_fmt = "N",
+	.oid_descr = "Sandbox",
+	.oid_version = SYSCTL_OID_VERSION,
+};
+
+static struct sysctl_oid sb_sentinel_oid = {
+	.oid_parent = &sb_children,
+	.oid_number = OID_AUTO,
+	.oid_kind = CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+	.oid_arg1 = sb_sentinel,
+	.oid_arg2 = sizeof(sb_sentinel),
+	.oid_name = "sentinel",
+	.oid_handler = sysctl_handle_string,
+	.oid_fmt = "A",
+	.oid_descr = "",
+	.oid_version = SYSCTL_OID_VERSION,
+};
 
 #define SB_LOG_MAX 8
 
@@ -62,6 +98,13 @@ native_kext_start(kmod_info_t *ki, void *d)
 		printf("XnuSandbox: policy registration failed (%d)\n", error);
 		return KERN_FAILURE;
 	}
+	{
+		uint32_t r = (uint32_t)random();
+
+		snprintf(sb_sentinel, sizeof(sb_sentinel), ".sb-%08x", r);
+	}
+	sysctl_register_oid(&sb_node_oid);
+	sysctl_register_oid(&sb_sentinel_oid);
 	printf("XnuSandbox: Sandbox policy registered\n");
 	return KERN_SUCCESS;
 }

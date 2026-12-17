@@ -1,0 +1,47 @@
+x86_64: hosted, kernelmanagerd's load-fileset request loads no Apple KC
+
+Once kernelmanagerd runs, it asks the kernel (loadfilesetkc) to map Apple's pageable kext collection,
+BaseSystemKernelExtensions.kc, and any auxiliary one. Those hold kexts built for a Mac's kernel; the hosted kernel faulted
+mapping the first one's text. The same request is how the kernel learns the IOKit daemon is up: it sends the kext
+personalities to the catalog, starts deferred matching and drops the busy hold StartIOKitMatching put on the registry
+root. Hosted, load none of the KCs and do the rest, and report success: the registry goes quiet and IOKitWaitQuiet
+callers (WindowServer) can go on.
+
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -13252,6 +13252,8 @@
+ *         compose with each other and with kOSKextReturnKCLoadFailure.
+ *********************************************************************/
+ /* static */
++extern "C" unsigned long linux64_hook;
++
+ OSReturn
+ OSKext::loadFileSetKexts(OSDictionary * requestDict __unused)
+ {
+@@ -13266,6 +13268,15 @@
+ 	/* never allow KCs full of kexts on non-x86 machines */
+ 	allow_fileset_load = false;
+ #endif
++	if (linux64_hook) {
++		/*
++		 * Hosted: the pageable and auxiliary KCs kernelmanagerd names are Apple's, built for a Mac's kernel, not this
++		 * one. Load none of them, but take the request for what it also is, the IOKit daemon's arrival: start matching
++		 * and release the registry's busy hold (IOKitWaitQuiet never returns, and WindowServer never starts, without).
++		 */
++		allow_fileset_load = false;
++		start_matching = true;
++	}
+ 
+ 	/*
+ 	 * Change with 70582300
+@@ -13477,6 +13488,10 @@
+ 		start_matching = true;
+ 	}
+ 
++	if (linux64_hook && ret == kOSKextReturnUnsupported) {
++		ret = kOSReturnSuccess;        /* hosted: nothing was to be loaded */
++	}
++
+ 	/* send personalities to the IOCatalog once */
+ 	if (ret == kOSReturnSuccess || start_matching || sOSKextWasResetAfterUserspaceReboot) {
+ 		OSKext::sendAllKextPersonalitiesToCatalog(true);

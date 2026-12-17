@@ -94,6 +94,7 @@ static int pml4_physmap_owned;
 static int fault_reg;
 static struct fki_region kmap_pool;
 static unsigned int kmap_next;
+static u64_t kmap_free_pa;	/* freed page-table pages, linked through their first entry */
 static u64_t pdpt_owned_mask[8];
 
 #define XNU_MAX_USER_AS 128
@@ -150,15 +151,41 @@ void xnu_as_switch_x86_64(u64_t as_handle)
 	xnu_W.xnu_cr3 = pa;
 }
 
+static unsigned long long *kmap_pt_va(u64_t pa);
+
+/*
+ * Give back the page tables under a user page-directory entry: a PDPT (level 3), PD (2) or PT (1) and what it points to.
+ * Entries marked PTE_NESTED lead to the shared region's tables, which stay; large pages (bit 7) have none below them.
+ * Without this, every process that exits keeps its tables, and a boot with many short-lived processes runs the pool dry.
+ */
+static void kmap_pt_free_tree(u64_t e, int level)
+{
+	unsigned long long *t;
+
+	if (!(e & 1ULL) || (e & (1ULL << 9)) || (level < 3 && (e & (1ULL << 7))))
+		return;
+	t = kmap_pt_va(e & 0x000ffffffffff000ULL);
+	if (!t)
+		return;
+	if (level > 1)
+		for (int i = 0; i < 512; i++)
+			kmap_pt_free_tree(t[i], level - 1);
+	t[0] = kmap_free_pa;
+	kmap_free_pa = e & 0x000ffffffffff000ULL;
+}
+
 void xnu_as_destroy_x86_64(u64_t as_handle)
 {
 	if (!as_handle)
 		return;
+	xnu_last_fault_unmapped = 1;	/* a new process can fault where this one did */
 	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
 		if (user_as[i].handle == as_handle) {
 			if (user_as[i].pml4_va) {
-				for (int j = 0; j < 256; j++)
+				for (int j = 0; j < 256; j++) {
+					kmap_pt_free_tree(user_as[i].pml4_va[j], 3);
 					user_as[i].pml4_va[j] = 0;
+				}
 			}
 			if (xnu_W.xnu_cr3 == user_as[i].pml4_pa)
 				xnu_W.xnu_cr3 = xnu_pml4.pa;
@@ -250,6 +277,8 @@ void xnu_as_unnest_x86_64(u64_t handle, u64_t va, u64_t size)
 {
 	unsigned long long *pml4 = get_user_pml4(handle, 0, 0);
 
+	if (xnu_last_fault_far - va < size)
+		xnu_last_fault_unmapped = 1;
 	if (!pml4)
 		return;
 	for (u64_t off = 0; off < size;) {
@@ -285,6 +314,16 @@ static unsigned long long *kmap_pt_alloc(u64_t *pa_out)
 	unsigned int idx;
 	unsigned long long *p;
 
+	if (kmap_free_pa) {	/* a page table freed with its address space */
+		u64_t pa = kmap_free_pa;
+
+		p = kmap_pt_va(pa);
+		kmap_free_pa = p[0];
+		*pa_out = pa;
+		for (int i = 0; i < 512; i++)
+			p[i] = 0;
+		return p;
+	}
 	if (!kmap_pool.va || kmap_next >= max_pages)
 		return 0;
 	idx = kmap_next++;
@@ -472,6 +511,8 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 {
 	unsigned long long *last_slot = 0;
 
+	if (xnu_last_fault_far - va < size)
+		xnu_last_fault_unmapped = 1;
 	if (!kern_pdpt)
 		return 0;
 	for (u64_t off = 0; off < size; off += 4096ULL) {
@@ -584,6 +625,7 @@ void xnu_boot_cleanup_x86_64(void)
 		fki_contig_free(&kmap_pool);
 		kmap_pool.va = 0;
 		kmap_next = 0;
+		kmap_free_pa = 0;
 	}
 	if (pml4_physmap_owned) {
 		fki_x86_pml4_set(480, 0);
@@ -656,6 +698,7 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 		return -12;
 	}
 	kmap_next = 0;
+	kmap_free_pa = 0;
 	for (int i = 0; i < 8; i++)
 		pdpt_owned_mask[i] = 0;
 
@@ -724,7 +767,7 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	mm[0].Attribute = 0xfULL;
 
 	adt_init(&a, base + off_dt, 0x10000);
-	adt_node(&a, 2, 4); /* / */
+	adt_node(&a, 2, 5); /* / */
 	adt_prop_str(&a, "name", "device-tree");
 	adt_prop_str(&a, "model", "MacPro7,1");
 	adt_node(&a, 4, 0); /* /chosen */
@@ -746,10 +789,25 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	adt_prop_u64(&a, "timebase-frequency", fki_counter_frequency());
 	adt_node(&a, 1, 0); /* /defaults */
 	adt_prop_str(&a, "name", "defaults");
+	/* IOPlatformExpertDevice puts an in-memory IODTNVRAM on /options when the node exists. Tahoe's kernelmanagerd
+	 * stops with "NVRAM isn't supported on this system?" without it, and with no kernelmanagerd the IOKit registry
+	 * never goes quiet, so WindowServer waits in IOKitWaitQuiet forever. */
+	adt_node(&a, 1, 0); /* /options */
+	adt_prop_str(&a, "name", "options");
 	adt_node(&a, 1, 1); /* /efi */
 	adt_prop_str(&a, "name", "efi");
-	adt_node(&a, 3, 0); /* /efi/platform */
+	adt_node(&a, 4, 0); /* /efi/platform */
 	adt_prop_str(&a, "name", "platform");
+	{
+		/*
+		 * The machine's SMBIOS UUID on a Mac. XNU derives IOPlatformUUID from it, which gethostuuid() waits for (and
+		 * cfprefsd with it). A fixed one: the same machine on every boot, as ByHost preferences and keychains expect.
+		 */
+		static const unsigned char system_id[16] = {
+			0x78, 0x6e, 0x75, 0x6c, 0x69, 0x6e, 0x75, 0x78, 0x2d, 0x78, 0x38, 0x36, 0x5f, 0x36, 0x34, 0x01
+		};
+		adt_prop(&a, "system-id", system_id, sizeof(system_id));
+	}
 	/* tsc_init takes the TSC's rate from these when the hypervisor publishes none (KVM without invariant TSC, as when
 	 * nested under Hyper-V): it would otherwise read MSR_FLEX_RATIO and MSR_PLATFORM_INFO, which KVM does not
 	 * implement (#GP). The bus is the TSC, as in the boot args' FSBFrequency. */

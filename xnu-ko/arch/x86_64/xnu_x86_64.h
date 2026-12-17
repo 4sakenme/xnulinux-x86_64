@@ -14,6 +14,8 @@ extern u64_t xnu_fb_size;
 extern volatile int xnu_in_xnu;
 extern unsigned long (*xnu_kfault_recover)(unsigned long pc, unsigned long far, unsigned long esr);
 extern int (*xnu_kfault)(unsigned long far, unsigned long err);
+extern unsigned long xnu_last_fault_far;
+extern int xnu_last_fault_unmapped;
 extern void xnu_fault_tramp(void);
 
 void xnu_logs(const char *s);

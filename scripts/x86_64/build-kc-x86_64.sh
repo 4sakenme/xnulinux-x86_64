@@ -188,7 +188,7 @@ python3 "$ROOT_DIR/scripts/free-kc/genspec.py" "$S" "$O" "$O/specs" \
 
 # 5. xnulinux bridge kexts
 N="$O/specs/corecrypto.json $O/specs/amfi.json $O/specs/pthread.json $O/specs/IOStorageFamily.json $O/specs/HFSEncodings.json $O/specs/hfs.json $O/specs/IONetworkingFamily.json $O/specs/IOHIDFamily.json $O/specs/IOGraphicsFamily.json"
-for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs XnuSandbox; do
+for k in XnuCPU XnuDisk XnuDrm XnuEthernet XnuInput XnuDisplay XnuTmpfs XnuSandbox XnuGPUWrangler; do
 	extra_inc=()
 	src=("$k.cpp")
 	spec="$ROOT_DIR/kexts/$k/$k.json"
