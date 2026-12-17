@@ -12,6 +12,8 @@ cd "$ROOT"
 # XNU_RAM_MB sets XNU's memory (default 768). xnu.ko maps and reports at most 1 GiB of it to XNU for now.
 # QEMU_SMP=N sets the guest's CPU count (default 2).
 # QEMU_MONITOR=PATH opens QEMU's monitor on that unix socket (to look at a guest that stops making progress).
+# QEMU_INPUT=PATH adds a second serial port on that unix socket: evdev records written there (tools/hosted/xnu-input.py
+# --file /dev/stdout ... | socat - UNIX-CONNECT:PATH) reach XnuInput as keyboard and pointer input.
 # QEMU_CPU overrides the guest CPU model (default host,+invtsc), e.g. Westmere,+invtsc to check an older CPU.
 KVER=$(uname -r)
 if [ -n "${GUEST_KDIR:-}" ]; then
@@ -143,6 +145,7 @@ timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
 	-m "${QEMU_GB}G" -smp "${QEMU_SMP:-2}" -display none -no-reboot \
 	${QEMU_MONITOR:+-monitor "unix:$QEMU_MONITOR,server,nowait"} \
 	-serial "file:$LOG" \
+	${QEMU_INPUT:+-serial "unix:$QEMU_INPUT,server,nowait"} \
 	-kernel "${GUEST_KERNEL:-/boot/vmlinuz-linux}" \
 	-initrd "$INITRD" \
 	"${DRIVE_ARGS[@]}" \

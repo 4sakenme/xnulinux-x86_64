@@ -16,6 +16,7 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <termios.h>
 #include <unistd.h>
 
 static int insmod_file(const char *path, const char *params)
@@ -133,6 +134,34 @@ int main(void)
 			};
 			write(ind, ev, sizeof(ev));
 			close(ind);
+		}
+		/* Live input: QEMU's second serial port (run-kvm-test.sh QEMU_INPUT) carries the same evdev records from the
+		 * host (tools/hosted/xnu-input.py); a child appends them, whole records only, to the file xnu.ko polls. */
+		if (fork() == 0) {
+			int sd = open("/dev/ttyS1", O_RDONLY | O_NOCTTY);
+			struct termios tio;
+			if (sd < 0 || tcgetattr(sd, &tio) != 0)
+				_exit(0);
+			cfmakeraw(&tio);
+			tcsetattr(sd, TCSANOW, &tio);
+			unsigned char buf[512 + 8];
+			size_t have = 0;
+			for (;;) {
+				ssize_t r = read(sd, buf + have, 512);
+				if (r <= 0)
+					_exit(0);
+				have += (size_t)r;
+				size_t whole = have & ~(size_t)7;
+				if (whole) {
+					int fd = open("/tmp/input.in", O_WRONLY | O_APPEND);
+					if (fd >= 0) {
+						write(fd, buf, whole);
+						close(fd);
+					}
+					memmove(buf, buf + whole, have - whole);
+					have -= whole;
+				}
+			}
 		}
 	}
 	char bootargs[256] = "-v serial=3 debug=0x8 rd=disk0s1";
