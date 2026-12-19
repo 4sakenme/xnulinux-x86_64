@@ -747,6 +747,33 @@ static void *fki_alt_stack[NR_CPUS];
 /* fki_idt_x86_64.S: fn(arg) on the stack below top */
 void fki_run_on_stack(void (*fn)(void *), void *arg, void *top);
 
+/*
+ * The foreign kernel's FP/SIMD registers, kept across the Linux code fki_arch_linux_runs runs from inside it. That code
+ * can sleep and schedule other tasks (disk I/O, idling, yielding), and Linux loads their FP state on their way back to
+ * user mode; it saves nothing of the foreign kernel's (fki_fpsimd_forget told it its own state is saved already), so a
+ * thread of the foreign kernel whose state was live came back with another task's vector registers. The area is the
+ * upper half of the CPU's alternate stack, which the stack (top at its middle) does not use; zeroed at init, as XRSTOR
+ * wants the header it does not write.
+ */
+static bool fki_x86_xsave;
+#define FKI_X86_FP_XMASK 0xe7U	/* x87, SSE, AVX and AVX-512 state: what the foreign kernel uses (not AMX, under XFD) */
+
+static void fki_x86_fp_save(void *area)
+{
+	if (fki_x86_xsave)
+		asm volatile("xsave64 (%0)" :: "r"(area), "a"(FKI_X86_FP_XMASK), "d"(0) : "memory");
+	else
+		asm volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+}
+
+static void fki_x86_fp_restore(void *area)
+{
+	if (fki_x86_xsave)
+		asm volatile("xrstor64 (%0)" :: "r"(area), "a"(FKI_X86_FP_XMASK), "d"(0) : "memory");
+	else
+		asm volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
+}
+
 void fki_arch_linux_runs(void (*fn)(void *), void *arg)
 {
 	unsigned long flags;
@@ -755,10 +782,15 @@ void fki_arch_linux_runs(void (*fn)(void *), void *arg)
 
 	local_save_flags(flags);
 	asm volatile("movq %%rsp, %0" : "=r"(sp));
-	if (sp >= (unsigned long)current->stack && sp < (unsigned long)current->stack + THREAD_SIZE)
+	if (sp >= (unsigned long)current->stack && sp < (unsigned long)current->stack + THREAD_SIZE) {
 		fn(arg);
-	else
-		fki_run_on_stack(fn, arg, (char *)fki_alt_stack[cpu] + THREAD_SIZE);
+	} else {
+		void *fp = (char *)fki_alt_stack[cpu] + THREAD_SIZE;
+
+		fki_x86_fp_save(fp);
+		fki_run_on_stack(fn, arg, fp);
+		fki_x86_fp_restore(fp);
+	}
 	local_irq_restore(flags);
 }
 
@@ -913,7 +945,9 @@ int fki_arch_init(void)
 			return -ENOMEM;
 		}
 		fki_alt_stack[cpu] = page_address(pg);
+		memset((char *)fki_alt_stack[cpu] + THREAD_SIZE, 0, THREAD_SIZE);
 	}
+	fki_x86_xsave = boot_cpu_has(X86_FEATURE_XSAVE) && (native_read_cr4() & X86_CR4_OSXSAVE);
 	fki_init_shadow_idt();
 	fki_reserve();
 	return 0;
