@@ -50,10 +50,14 @@ linux64_cpu_slot(void)
 	__asm__ volatile ("mrs %0, MPIDR_EL1" : "=r"(mpidr));
 	return LINUX64_CPU_SLOT(mpidr);
 #elif defined(__x86_64__)
-	unsigned int lo, hi, aux;
+	/*
+	 * The limit of Linux's CPUNODE segment (selector 0x7b, checked by fki.ko) is the Linux CPU number, as vgetcpu
+	 * reads it; XNU keeps Linux's GDT. Unlike RDTSCP, LSL is on every x86-64 CPU.
+	 */
+	unsigned int cpu = 0x7b;
 
-	__asm__ volatile ("rdtscp" : "=a"(lo), "=d"(hi), "=c"(aux));
-	return (unsigned)(aux & (LINUX64_CPU_SLOTS - 1));
+	__asm__ volatile ("lsl %0, %0" : "+r"(cpu));
+	return cpu & (LINUX64_CPU_SLOTS - 1);
 #endif
 }
 

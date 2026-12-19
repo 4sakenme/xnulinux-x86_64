@@ -191,6 +191,7 @@ int fki_fault_register(unsigned long lo, unsigned long hi, int (*handler)(unsign
 void fki_fault_unregister(void);
 /* Read 8 bytes of RAM by physical address (debugging: walking a foreign page table). */
 fki_u64 fki_phys_peek(fki_u64 pa);
+int fki_probe_read(void *dst, const void *src, unsigned long n);	/* 0, or -1 when the read would fault (diagnostics) */
 /*
  * A host file as backing store (a foreign block device's image). fki_file_open is called from ordinary Linux context
  * and returns an opaque handle (NULL on failure) and the file's size. fki_file_rw is called from inside fki_enter():
@@ -213,10 +214,15 @@ fki_u64 fki_x86_cr3_read(void);
 void fki_x86_cr3_write(fki_u64 cr3);
 fki_u64 fki_x86_gs_read(void);
 void fki_x86_gs_write(fki_u64 gs);
+fki_u64 fki_x86_xcr0_to_linux(void);
+void fki_x86_xcr0_write(fki_u64 xcr0);
 fki_u64 fki_x86_fs_read(void);
 void fki_x86_fs_write(fki_u64 fs);
 int fki_x86_pml4_set(unsigned int idx, fki_u64 desc);
 void fki_x86_pml4_copy_kernel(void *dst_pml4);
+/* 5-level paging (CR4.LA57): CR3 must hold a PML5; fki_x86_pml5_fill makes one around an XNU PML4. */
+int fki_x86_la57(void);
+void fki_x86_pml5_fill(void *dst_pml5, fki_u64 pml4_pa);
 
 struct fki_x86_user_frame {
 	fki_u64 rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;

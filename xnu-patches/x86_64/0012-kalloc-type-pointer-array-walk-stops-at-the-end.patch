@@ -1,0 +1,30 @@
+kalloc: the pointer-array walk of the variable views stops at the end of the list
+
+kalloc_type_handle_parray_var walks the sorted variable kalloc_type views, whose pointer arrays come first, until it
+meets a view that isn't one. Nothing stops it at the end of the list: when every view in the list is a pointer array it
+reads the entry past the last one (the start of the skip list, zero) and faults on its name. A kernel with Apple's kexts
+always has other views after them. A hosted kernel, whose own variable views are all redirected before the list is
+built, can have none: one kext with pointer-array views (IOSurface's IONew arrays) is enough to stop the boot in
+kalloc_init. Stop at the end of the list.
+
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -870,13 +870,17 @@
+ 	 * beginning. Walk through them and assign a random pointer heap to each
+ 	 * type detected by typename.
+ 	 */
+-	while (kalloc_type_is_ptr_array(kt->kt_flags)) {
++	while (i < kt_count && kalloc_type_is_ptr_array(kt->kt_flags)) {
+ 		uint32_t heap_id = kmem_get_random16(1) + KT_VAR_PTR_HEAP0;
+ 		const char *c_name = kt->kt_name;
+ 		uint32_t p_i = i;
+
+ 		while (strcmp(c_name, p_name) == 0) {
+ 			i++;
++			if (i == kt_count) {
++				/* pointer arrays to the end of the list */
++				break;
++			}
+ 			kt = kt_buffer[i].ktv_var;
+ 			c_name = kt->kt_name;
+ 		}

@@ -16,6 +16,7 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <termios.h>
 #include <unistd.h>
 
 static int insmod_file(const char *path, const char *params)
@@ -78,9 +79,25 @@ int main(void)
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 
-	printf("=== KVM-INIT: loading /fki.ko ===\n");
+	/* XNU's memory (XNU_RAM_MB in run-kvm-test.sh): fki's carve-out holds it plus 256 MB for the kernel collection */
+	int ram_mb = 768;
+	int rfd = open("/xnu_ram_mb", O_RDONLY);
+	if (rfd >= 0) {
+		char rbuf[32];
+		ssize_t rn = read(rfd, rbuf, sizeof(rbuf) - 1);
+		close(rfd);
+		if (rn > 0) {
+			rbuf[rn] = '\0';
+			if (atoi(rbuf) >= 256)
+				ram_mb = atoi(rbuf);
+		}
+	}
+	char fki_args[96];
+	snprintf(fki_args, sizeof(fki_args), "carve_base=0x140000000 carve_mb=%d", ram_mb + 256);
+
+	printf("=== KVM-INIT: loading /fki.ko (%s) ===\n", fki_args);
 	fflush(stdout);
-	if (insmod_file("/fki.ko", "carve_base=0x140000000 carve_mb=1024") < 0)
+	if (insmod_file("/fki.ko", fki_args) < 0)
 		printf("FKI_INSMOD_FAILED\n");
 	if (access("/dev/xnu-hostcall", F_OK) == 0)
 		printf("=== KVM-INIT: /dev/xnu-hostcall ready ===\n");
@@ -118,6 +135,34 @@ int main(void)
 			write(ind, ev, sizeof(ev));
 			close(ind);
 		}
+		/* Live input: QEMU's second serial port (run-kvm-test.sh QEMU_INPUT) carries the same evdev records from the
+		 * host (tools/hosted/xnu-input.py); a child appends them, whole records only, to the file xnu.ko polls. */
+		if (fork() == 0) {
+			int sd = open("/dev/ttyS1", O_RDONLY | O_NOCTTY);
+			struct termios tio;
+			if (sd < 0 || tcgetattr(sd, &tio) != 0)
+				_exit(0);
+			cfmakeraw(&tio);
+			tcsetattr(sd, TCSANOW, &tio);
+			unsigned char buf[512 + 8];
+			size_t have = 0;
+			for (;;) {
+				ssize_t r = read(sd, buf + have, 512);
+				if (r <= 0)
+					_exit(0);
+				have += (size_t)r;
+				size_t whole = have & ~(size_t)7;
+				if (whole) {
+					int fd = open("/tmp/input.in", O_WRONLY | O_APPEND);
+					if (fd >= 0) {
+						write(fd, buf, whole);
+						close(fd);
+					}
+					memmove(buf, buf + whole, have - whole);
+					have -= whole;
+				}
+			}
+		}
 	}
 	char bootargs[256] = "-v serial=3 debug=0x8 rd=disk0s1";
 	int bad = open("/xnu_bootargs", O_RDONLY);
@@ -147,8 +192,8 @@ int main(void)
 	char m2_buf[768];
 	if (has_disk) {
 		snprintf(m2_buf, sizeof(m2_buf),
-			 "mode=2 ram_mb=768 idle_max=%d disk=%s fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"%s\" image=xnu/kernel-m12.macho",
-			 idle_max, disk_dev, bootargs);
+			 "mode=2 ram_mb=%d idle_max=%d disk=%s fb_dump=/tmp/fb.raw input_in=/tmp/input.in bootargs=\"%s\" image=xnu/kernel-m12.macho",
+			 ram_mb, idle_max, disk_dev, bootargs);
 	} else {
 		snprintf(m2_buf, sizeof(m2_buf),
 			 "mode=2 ram_mb=256 idle_max=200 image=xnu/kernel-m12.macho");

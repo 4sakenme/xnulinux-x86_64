@@ -49,6 +49,24 @@ static inline void fki_xsetbv0(u64 val)
 }
 struct desc_ptr fki_x86_orig_idtr;
 struct desc_ptr fki_x86_shadow_idtr;
+/*
+ * The shadow IDT as each CPU loads it: its limit is 0x1000 plus the CPU's number, as XNU sets each CPU's own IDT
+ * (cpu_desc_load in osfmk/i386/mp_desc.c). User space reads the CPU number from there with SIDT: libdispatch's
+ * per-CPU allocator magazines are indexed by the limit's low 12 bits, and with Linux's limit (0xfff) every process
+ * looked for magazine 4095, 32 GB past its heap, and died of SIGSEGV. The CPU never reads past vector 255, so the
+ * larger limit changes nothing else. 16 bytes each, the descriptor at offset 6 (fki_idt_x86_64.S loads it by index).
+ */
+struct fki_x86_idtr_slot {
+	u16 pad[3];
+	struct desc_ptr d;
+} __packed __aligned(16);
+struct fki_x86_idtr_slot fki_x86_shadow_idtr_cpu[FKI_X86_MAX_CPUS];
+static_assert(sizeof(struct fki_x86_idtr_slot) == 16, "fki_idt_x86_64.S indexes fki_x86_shadow_idtr_cpu by cpu << 4");
+
+static inline const struct desc_ptr *fki_x86_cpu_shadow_idtr(int cpu)
+{
+	return (cpu >= 0 && cpu < FKI_X86_MAX_CPUS) ? &fki_x86_shadow_idtr_cpu[cpu].d : &fki_x86_shadow_idtr;
+}
 unsigned long fki_x86_orig_handlers[32];
 int (*fki_x86_fault_cb)(unsigned long far, unsigned long esr, void *regs);
 
@@ -180,7 +198,7 @@ unsigned long fki_enter(const struct fki_pac_keys *foreign, struct fki_pac_keys 
 		if (native_read_cr4() & X86_CR4_OSXSAVE)
 			fki_x86_linux_xcr0[cpu] = fki_xgetbv0();
 	}
-	load_idt(&fki_x86_shadow_idtr);
+	load_idt(fki_x86_cpu_shadow_idtr(cpu));
 	return flags;
 }
 EXPORT_SYMBOL(fki_enter);
@@ -239,6 +257,33 @@ void fki_x86_gs_write(fki_u64 gs)
 	wrmsrq(MSR_GS_BASE, (u64)gs);
 }
 EXPORT_SYMBOL(fki_x86_gs_write);
+
+/*
+ * Linux's XCR0 for Linux code reached from XNU's world (a host call), which XNU has left with its own: that code, and
+ * the interrupts and softirqs it lets in, may use any state component Linux enabled (AVX-512's blake2s for the RNG
+ * took #UD under XNU's). Returns XNU's XCR0 for fki_x86_xcr0_write on the way back, 0 when there is nothing to swap.
+ * Called with Linux's GS_BASE back.
+ */
+fki_u64 fki_x86_xcr0_to_linux(void)
+{
+	int cpu = raw_smp_processor_id();
+	u64 xnu;
+
+	if (!(native_read_cr4() & X86_CR4_OSXSAVE) || cpu >= FKI_X86_MAX_CPUS || !fki_x86_linux_xcr0[cpu])
+		return 0;
+	xnu = fki_xgetbv0();
+	if (xnu != fki_x86_linux_xcr0[cpu])
+		fki_xsetbv0(fki_x86_linux_xcr0[cpu]);
+	return xnu;
+}
+EXPORT_SYMBOL(fki_x86_xcr0_to_linux);
+
+void fki_x86_xcr0_write(fki_u64 xcr0)
+{
+	if (xcr0 && fki_xgetbv0() != xcr0)
+		fki_xsetbv0(xcr0);
+}
+EXPORT_SYMBOL(fki_x86_xcr0_write);
 
 fki_u64 fki_x86_fs_read(void)
 {
@@ -384,6 +429,12 @@ unsigned long fki_regs_reg(void *regs, unsigned int n)
 	case 3: return r->dx;
 	case 4: return r->bp;
 	case 5: return r->sp;
+	case 6: return r->cx;
+	case 7: return r->bx;
+	case 8: return r->r15;
+	case 9: return r->r14;
+	case 10: return r->r13;
+	case 11: return r->r12;
 	default: return 0;
 	}
 }
@@ -413,6 +464,12 @@ fki_u64 fki_phys_peek(fki_u64 pa)
 	return READ_ONCE(*(u64 *)phys_to_virt(pa & ~7ULL));
 }
 EXPORT_SYMBOL(fki_phys_peek);
+
+int fki_probe_read(void *dst, const void *src, unsigned long n)
+{
+	return copy_from_kernel_nofault(dst, src, n) ? -1 : 0;
+}
+EXPORT_SYMBOL(fki_probe_read);
 
 /* ---- contiguous memory and XNU kernel window ---- */
 
@@ -546,11 +603,39 @@ EXPORT_SYMBOL(fki_contig_free);
  * Window descriptors are kept non-global (_PAGE_GLOBAL cleared) and flushed
  * with CR3 NOFLUSH=0 so they never leak across CR3 switches.
  */
+/*
+ * The PML4 that holds the top 256 TiB, where XNU's windows go. With 4-level paging it is the CR3 table itself;
+ * with 5-level paging (CR4.LA57, which Linux turns on wherever the CPU has it) CR3 holds a PML5 and this is the
+ * table under its last entry, shared by every process.
+ */
+static u64 *fki_top_pml4(void)
+{
+	u64 *t = phys_to_virt(__read_cr3() & 0x000ffffffffff000ULL);
+
+	if (__read_cr4() & X86_CR4_LA57) {
+		u64 e = READ_ONCE(t[511]);
+
+		if (!(e & 1))
+			return NULL;
+		t = phys_to_virt(e & 0x000ffffffffff000ULL);
+	}
+	return t;
+}
+
+int fki_x86_la57(void)
+{
+	return !!(__read_cr4() & X86_CR4_LA57);
+}
+EXPORT_SYMBOL(fki_x86_la57);
+
 int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *pml4 = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
-	u64 e = READ_ONCE(pml4[(va >> 39) & 511]);
+	u64 *pml4 = fki_top_pml4();
+	u64 e;
+
+	if (!pml4)
+		return -ENOENT;
+	e = READ_ONCE(pml4[(va >> 39) & 511]);
 
 	if (!(e & 1))
 		return -ENOENT;
@@ -572,10 +657,9 @@ EXPORT_SYMBOL(fki_window_set);
 
 int fki_x86_pml4_set(unsigned int idx, fki_u64 desc)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *pml4 = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
+	u64 *pml4 = fki_top_pml4();
 
-	if (idx >= 512)
+	if (idx >= 512 || !pml4)
 		return -EINVAL;
 	if (desc && pml4[idx])
 		return -EBUSY;
@@ -589,17 +673,37 @@ EXPORT_SYMBOL(fki_x86_pml4_set);
 
 void fki_x86_pml4_copy_kernel(void *dst_pml4)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *src = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
+	u64 *src = fki_top_pml4();
 	u64 *dst = dst_pml4;
 	int i;
 
 	for (i = 0; i < 256; i++)
 		dst[i] = 0;
 	for (i = 256; i < 512; i++)
-		dst[i] = READ_ONCE(src[i]);
+		dst[i] = src ? READ_ONCE(src[i]) : 0;
 }
 EXPORT_SYMBOL(fki_x86_pml4_copy_kernel);
+
+/*
+ * With 5-level paging, give an XNU PML4 the PML5 that CR3 must hold. XNU's addresses all fit 4-level paging:
+ * user space sits under PML5[0] and the kernel half under PML5[511], so both entries point at the one PML4,
+ * as the CR3 table did with 4-level paging. Linux's other kernel ranges (direct map, vmalloc, vmemmap) live in
+ * PML5[256..510] with 5-level paging and are copied, so interrupts and hooks taken on XNU's CR3 still find them.
+ */
+void fki_x86_pml5_fill(void *dst_pml5, fki_u64 pml4_pa)
+{
+	u64 *src = phys_to_virt(__read_cr3() & 0x000ffffffffff000ULL);
+	u64 *dst = dst_pml5;
+	int i;
+
+	for (i = 1; i < 256; i++)
+		dst[i] = 0;
+	for (i = 256; i < 511; i++)
+		dst[i] = READ_ONCE(src[i]);
+	dst[0] = pml4_pa | 7ULL;	/* P|RW|US: the PML4 entries below decide who may use what */
+	dst[511] = pml4_pa | 7ULL;
+}
+EXPORT_SYMBOL(fki_x86_pml5_fill);
 
 int fki_x86_run_user(struct fki_x86_user_frame *u)
 {
@@ -620,7 +724,7 @@ int fki_x86_run_user(struct fki_x86_user_frame *u)
 	wrmsrq(MSR_SYSCALL_MASK, 0x4700ULL);
 	fki_x86_user_frame_ptr = u;
 	WRITE_ONCE(fki_x86_in_user, 1);
-	load_idt(&fki_x86_shadow_idtr);
+	load_idt(fki_x86_cpu_shadow_idtr(smp_processor_id()));
 	wrmsrq(MSR_GS_BASE, u->gs_base);
 	fki_x86_user_enter_asm(u);
 	WRITE_ONCE(fki_x86_in_user, 0);
@@ -640,27 +744,35 @@ EXPORT_SYMBOL(fki_x86_run_user);
 static void *fki_alt_stack[NR_CPUS];
 #define FKI_ALT_STACK_ORDER get_order(2 * THREAD_SIZE)
 
-asm(
-"	.pushsection .text\n"
-"	.type	fki_run_on_stack, @function\n"
-"fki_run_on_stack:\n"
-"	endbr64\n"
-"	pushq	%rbp\n"
-"	movq	%rsp, %rbp\n"
-"	movq	%rsp, %r10\n"
-"	movq	%rdx, %rsp\n"
-"	andq	$-16, %rsp\n"
-"	subq	$8, %rsp\n"
-"	pushq	%r10\n"
-"	movq	%rdi, %rax\n"
-"	movq	%rsi, %rdi\n"
-"	call	*%rax\n"
-"	popq	%rsp\n"
-"	popq	%rbp\n"
-"	ret\n"
-"	.size	fki_run_on_stack, . - fki_run_on_stack\n"
-"	.popsection\n");
+/* fki_idt_x86_64.S: fn(arg) on the stack below top */
 void fki_run_on_stack(void (*fn)(void *), void *arg, void *top);
+
+/*
+ * The foreign kernel's FP/SIMD registers, kept across the Linux code fki_arch_linux_runs runs from inside it. That code
+ * can sleep and schedule other tasks (disk I/O, idling, yielding), and Linux loads their FP state on their way back to
+ * user mode; it saves nothing of the foreign kernel's (fki_fpsimd_forget told it its own state is saved already), so a
+ * thread of the foreign kernel whose state was live came back with another task's vector registers. The area is the
+ * upper half of the CPU's alternate stack, which the stack (top at its middle) does not use; zeroed at init, as XRSTOR
+ * wants the header it does not write.
+ */
+static bool fki_x86_xsave;
+#define FKI_X86_FP_XMASK 0xe7U	/* x87, SSE, AVX and AVX-512 state: what the foreign kernel uses (not AMX, under XFD) */
+
+static void fki_x86_fp_save(void *area)
+{
+	if (fki_x86_xsave)
+		asm volatile("xsave64 (%0)" :: "r"(area), "a"(FKI_X86_FP_XMASK), "d"(0) : "memory");
+	else
+		asm volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+}
+
+static void fki_x86_fp_restore(void *area)
+{
+	if (fki_x86_xsave)
+		asm volatile("xrstor64 (%0)" :: "r"(area), "a"(FKI_X86_FP_XMASK), "d"(0) : "memory");
+	else
+		asm volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
+}
 
 void fki_arch_linux_runs(void (*fn)(void *), void *arg)
 {
@@ -670,12 +782,24 @@ void fki_arch_linux_runs(void (*fn)(void *), void *arg)
 
 	local_save_flags(flags);
 	asm volatile("movq %%rsp, %0" : "=r"(sp));
-	if (sp >= (unsigned long)current->stack && sp < (unsigned long)current->stack + THREAD_SIZE)
+	if (sp >= (unsigned long)current->stack && sp < (unsigned long)current->stack + THREAD_SIZE) {
 		fn(arg);
-	else
-		fki_run_on_stack(fn, arg, (char *)fki_alt_stack[cpu] + THREAD_SIZE);
+	} else {
+		void *fp = (char *)fki_alt_stack[cpu] + THREAD_SIZE;
+
+		fki_x86_fp_save(fp);
+		fki_run_on_stack(fn, arg, fp);
+		fki_x86_fp_restore(fp);
+	}
 	local_irq_restore(flags);
 }
+
+/*
+ * The shadow IDT stubs (fki_idt_x86_64.S), xnu.ko's world.S and XNU (linux64_cpu_slot) find their CPU as vgetcpu
+ * does without RDTSCP: LSL on Linux's CPUNODE segment, whose limit is the CPU number. XNU keeps Linux's GDT, and
+ * world.S and XNU use the selector's value (0x7b) as a constant.
+ */
+static_assert(__CPUNODE_SEG == 0x7b, "xnu.ko's world.S and XNU's linux64_cpu_slot use 0x7b for __CPUNODE_SEG");
 
 static void fki_read_apic_id(void *p)
 {
@@ -792,11 +916,16 @@ static void fki_init_shadow_idt(void)
 	}
 	fki_x86_shadow_idtr.size = fki_x86_orig_idtr.size;
 	fki_x86_shadow_idtr.address = (unsigned long)fki_shadow_idt;
+	for (i = 0; i < FKI_X86_MAX_CPUS; i++) {
+		fki_x86_shadow_idtr_cpu[i].d.size = 0x1000 + i;
+		fki_x86_shadow_idtr_cpu[i].d.address = (unsigned long)fki_shadow_idt;
+	}
 }
 
 int fki_arch_init(void)
 {
 	int cpu;
+
 
 	if (boot_cpu_has(X86_FEATURE_IBT)) {
 		u64 cet = 0;
@@ -816,7 +945,9 @@ int fki_arch_init(void)
 			return -ENOMEM;
 		}
 		fki_alt_stack[cpu] = page_address(pg);
+		memset((char *)fki_alt_stack[cpu] + THREAD_SIZE, 0, THREAD_SIZE);
 	}
+	fki_x86_xsave = boot_cpu_has(X86_FEATURE_XSAVE) && (native_read_cr4() & X86_CR4_OSXSAVE);
 	fki_init_shadow_idt();
 	fki_reserve();
 	return 0;

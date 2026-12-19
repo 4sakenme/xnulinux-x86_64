@@ -1,0 +1,103 @@
+x86_64: a thread dump for hosted XNU (lp-dump boot-arg)
+
+linux64_dump_threads was an empty stub on x86_64. Fill it in as on arm64: every thread's state, wait event,
+continuation and the frames of its saved kernel stack. machine_idle calls it once, lp-dump=SECONDS after XNU first
+goes idle, so a boot that stops making progress shows where each thread is blocked.
+
+diff -u a/osfmk/i386/linux64_x86.c b/osfmk/i386/linux64_x86.c
+--- a/osfmk/i386/linux64_x86.c	2026-12-16 09:54:16.327013274 -0500
++++ b/osfmk/i386/linux64_x86.c	2026-12-16 09:54:16.327609074 -0500
+@@ -13,6 +13,8 @@
+ #include <vm/vm_map_xnu.h>
+ #include <vm/vm_fault.h>
+ #include <i386/thread.h>
++#include <kern/task.h>
++#include <kern/kern_types.h>
+ #include <linux64/linux64.h>
+ #include <linux64/linux64_abi.h>
+ 
+@@ -73,9 +75,55 @@
+ 	}
+ }
+ 
++/*
++ * Diagnostics: print every thread's state, wait event, continuation and the frames of its saved kernel stack (rbp
++ * chain from the state Switch_context saved), as the arm64 machine layer does. machine_idle calls it once when the
++ * lp-dump boot-arg asks. The list is walked without its lock (other CPUs may change it meanwhile: a diagnostic, not a
++ * consistent snapshot); threads parked on a continuation have no stack to show.
++ */
++extern char *proc_name_address(void *p);
++extern int proc_pid(void *p);
++
+ void
+ linux64_dump_threads(void)
+ {
++	thread_t t;
++	int n = 0;
++
++	kprintf("linux64 thread dump\n");
++	queue_iterate(&threads, t, thread_t, threads) {
++		void *bp = get_bsdthreadtask_info(t);
++		vm_offset_t ks = t->kernel_stack;
++		uint64_t rip = 0, rbp = 0;
++
++		if (++n > 400) {
++			break;
++		}
++		if (bp == NULL || proc_pid(bp) == 0) {
++			/* the kernel's own threads: only those blocked with a saved stack */
++			if (t->continuation != NULL || ks == 0) {
++				continue;
++			}
++			kprintf("linux64 proc 0 kernel_task\n");
++		} else {
++			kprintf("linux64 proc %d %s\n", proc_pid(bp), proc_name_address(bp));
++		}
++		if (ks != 0 && t != current_thread()) {
++			struct x86_kernel_state *iks = STACK_IKS(ks);
++
++			rip = iks->k_rip;
++			rbp = iks->k_rbp;
++		}
++		kprintf("linux64 thread %p tid %llu state 0x%x pri %d wait %p cont %p rip 0x%llx\n",
++		    t, t->thread_id, t->state, t->sched_pri, (void *)t->wait_event, (void *)t->continuation, rip);
++		for (int f = 0; f < 16 && rbp != 0 && rbp >= ks && rbp + 16 <= ks + kernel_stack_size; f++) {
++			uint64_t *frame = (uint64_t *)rbp;
++
++			kprintf("linux64     frame 0x%llx\n", frame[1]);
++			rbp = frame[0];
++		}
++	}
++	kprintf("linux64 thread dump end\n");
+ }
+ 
+ kern_return_t linux64_kernel_fault(uint64_t cr2, uint64_t err);
+diff -u a/osfmk/i386/pmCPU.c b/osfmk/i386/pmCPU.c
+--- a/osfmk/i386/pmCPU.c	2026-12-16 09:54:16.327153674 -0500
++++ b/osfmk/i386/pmCPU.c	2026-12-16 09:54:16.327846574 -0500
+@@ -114,8 +114,25 @@
+ 	boolean_t do_process_pending_timers = FALSE;
+ 
+ 	if (linux64_hook) {
++		/* lp-dump=SECONDS: print every thread once, that long after the first idle (linux64_dump_threads) */
++		static uint64_t linux64_dump_at;
+ 		uint64_t now = mach_absolute_time();
+ 		uint64_t dl = x86_lcpu()->rtcDeadline;
++		uint64_t at = os_atomic_load(&linux64_dump_at, relaxed);
++		if (at == 0) {
++			uint32_t secs = 0;
++			uint64_t delta = 0;
++			if (PE_parse_boot_argn("lp-dump", &secs, sizeof(secs)) && secs != 0) {
++				nanoseconds_to_absolutetime((uint64_t)secs * NSEC_PER_SEC, &delta);
++				at = now + delta;
++			} else {
++				at = UINT64_MAX;
++			}
++			os_atomic_cmpxchg(&linux64_dump_at, 0, at, relaxed);
++		} else if (at != UINT64_MAX && now >= at &&
++		    os_atomic_cmpxchg(&linux64_dump_at, at, UINT64_MAX, relaxed)) {
++			linux64_dump_threads();
++		}
+ 		uint64_t ns = (dl != EndOfAllTime && dl > now) ? (dl - now) : 0;
+ 		if (dl == EndOfAllTime) {
+ 			ns = 20000000ULL;

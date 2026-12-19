@@ -1,0 +1,25 @@
+x86_64: the hosted generic platform publishes its UUID
+
+With no platform kext, IOPanicPlatform stands in as a generic IOPlatformExpert and published IONVRAM itself. On x86 the
+platform UUID is published only from registerNVRAMController, which AppleEFINVRAM calls on a Mac, so IOPlatformUUID never
+appeared. gethostuuid() waits for that resource with no timeout; cfprefsd calls it to resolve ByHost preferences, so
+cfprefsd hung, and every process reading preferences hung behind it (Tahoe's kernelmanagerd among them, which keeps the
+IOKit registry from going quiet and WindowServer from starting). Register as the NVRAM controller instead: it publishes
+the UUID, derived from /efi/platform's system-id, and then IONVRAM.
+
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -2375,7 +2375,12 @@
+ 			return false;
+ 		}
+ 		publishResource("IORTC");
+-		publishResource("IONVRAM");
++		/*
++		 * Register as the NVRAM controller, as AppleEFINVRAM does on a Mac: on x86 that publishes the platform UUID
++		 * (from /efi/platform's system-id) before IONVRAM. gethostuuid() waits for the UUID with no timeout, and
++		 * cfprefsd calls it for ByHost preferences: without it every preferences client hangs.
++		 */
++		registerNVRAMController(NULL);
+ 		registerService();
+ 		return true;
+ 	}

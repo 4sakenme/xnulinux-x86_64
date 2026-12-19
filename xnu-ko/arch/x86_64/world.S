@@ -5,11 +5,13 @@
  */
 
 /*
- * Locate this CPU's xnu_world pointer using RDTSCP (ECX = TSC_AUX, low 8 bits = CPU).
- * Clobbers rax, rcx, rdx. Result in reg.
+ * Locate this CPU's xnu_world pointer by CPU number: the limit of Linux's CPUNODE segment (selector 0x7b, checked
+ * by fki.ko), as vgetcpu reads it. Unlike RDTSCP, LSL is on every x86-64 CPU, and it needs no %gs.
+ * Clobbers rcx. Result in reg.
  */
 .macro GET_WORLD reg
-	rdtscp
+	movl	$0x7b, %ecx
+	lsl	%ecx, %ecx
 	andl	$0xff, %ecx
 	leaq	xnu_worlds(%rip), \reg
 	movq	(\reg,%rcx,8), \reg
@@ -28,6 +30,8 @@
 	.extern fki_x86_cr3_write
 	.extern fki_x86_gs_read
 	.extern fki_x86_gs_write
+	.extern fki_x86_xcr0_to_linux
+	.extern fki_x86_xcr0_write
 	.extern xnu_hook
 
 	.globl	xnu_world_call
@@ -145,6 +149,9 @@ xnu_world_upcall:
 	movq	64(%r15), %rdi
 	call	fki_x86_cr3_write
 4:
+	/* Linux's XCR0 for xnu_hook (XNU's may lack what Linux code uses, e.g. AVX-512) */
+	call	fki_x86_xcr0_to_linux
+	movq	%rax, 184(%r15)		/* xnu_xcr0 */
 	movq	%r12, %rdi
 	movq	%r13, %rsi
 	movq	%r14, %rdx
@@ -155,6 +162,8 @@ xnu_world_upcall:
 	jmp	xnu_world_abort
 5:
 	movq	%rax, %r12		/* preserve hook return (0) across cr3/gs writes */
+	movq	184(%r15), %rdi		/* XNU's XCR0 back */
+	call	fki_x86_xcr0_write
 	/* Restore XNU CR3 and GS_BASE */
 	movq	72(%r15), %rdi
 	testq	%rdi, %rdi
@@ -203,6 +212,7 @@ xnu_fault_tramp:
 	pushq	%r14
 	pushq	%r15
 	movq	%rsp, %rbp
+	movq	%rbp, %rdi		/* the frame: how xnu_fault_deferred finds this thread's fault */
 	andq	$-16, %rsp
 	call	xnu_fault_deferred
 	movq	%rbp, %rsp

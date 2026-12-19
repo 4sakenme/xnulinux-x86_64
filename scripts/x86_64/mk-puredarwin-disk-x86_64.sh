@@ -8,8 +8,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-$ROOT/build/puredarwin-x86_64.img}"
 LAUNCHD="${2:-$ROOT/build/x86_64/pd_launchd_smoke.macho}"
 WORK="$ROOT/build/x86_64/mkdisk-work"
-KVER="$(uname -r)"
-MOD_DIR="/lib/modules/$KVER/kernel/fs"
+# The helper VM boots GUEST_KERNEL with modules from GUEST_MODULES (scripts/x86_64/guest-kernel.sh); without them, the
+# host's own kernel and modules.
+GUEST_KERNEL="${GUEST_KERNEL:-/boot/vmlinuz-linux}"
+GUEST_MODULES="${GUEST_MODULES:-/lib/modules/$(uname -r)}"
+MOD_DIR="$GUEST_MODULES/kernel/fs"
 
 if [ "$LAUNCHD" = "$ROOT/build/x86_64/pd_launchd_smoke.macho" ] && \
    [ ! -f "$LAUNCHD" -o "$ROOT/tests/x86_64/pd_launchd_smoke.c" -nt "$LAUNCHD" ]; then
@@ -29,7 +32,9 @@ mkfs.hfsplus -v PureDarwin "$WORK/hfs.part" >/dev/null
 
 # 2. Unpack nls_utf8.ko and hfsplus.ko for the QEMU helper (never loaded on host!)
 zstd -dq -c "$MOD_DIR/nls/nls_utf8.ko.zst" > "$WORK/initramfs/nls_utf8.ko"
-zstd -dq -c "/lib/modules/$KVER/kernel/drivers/cdrom/cdrom.ko.zst" > "$WORK/initramfs/cdrom.ko"
+if [ -f "$GUEST_MODULES/kernel/drivers/cdrom/cdrom.ko.zst" ]; then	# a module on Arch, built in on Ubuntu
+	zstd -dq -c "$GUEST_MODULES/kernel/drivers/cdrom/cdrom.ko.zst" > "$WORK/initramfs/cdrom.ko"
+fi
 zstd -dq -c "$MOD_DIR/hfsplus/hfsplus.ko.zst" > "$WORK/initramfs/hfsplus.ko"
 cp "$LAUNCHD" "$WORK/initramfs/launchd"
 
@@ -113,7 +118,7 @@ gcc -O2 -static "$WORK/mkdisk_init.c" -o "$WORK/initramfs/init"
 timeout 15s qemu-system-x86_64 \
 	-enable-kvm -cpu host -m 512M -display none -no-reboot \
 	-serial "file:$WORK/mkdisk.log" \
-	-kernel /boot/vmlinuz-linux \
+	-kernel "$GUEST_KERNEL" \
 	-initrd "$WORK/initrd.cpio.gz" \
 	-drive "file=$WORK/hfs.part,format=raw,if=virtio" \
 	-append "console=ttyS0 quiet panic=-1" || true

@@ -1,0 +1,48 @@
+x86_64: hosted platform answers hw.machine and hw.model
+
+The generic IOPlatformExpert that stands in for a platform kext returns false from getMachineName and getModelName, so
+the hw.machine and hw.model sysctls fail with EINVAL. configd's InterfaceNamer writes the model into
+NetworkInterfaces.plist and throws on the missing value; configd aborts and launchd restarts it until the system gives
+up. Answer as a Mac does: hw.machine is x86_64, hw.model the device tree root's "model" property.
+
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -2354,11 +2354,38 @@
+ 
+ public:
+ 	bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
++	bool getMachineName(char * name, int maxLength) APPLE_KEXT_OVERRIDE;
++	bool getModelName(char * name, int maxLength) APPLE_KEXT_OVERRIDE;
+ };
+ 
+ 
+ OSDefineMetaClassAndStructors(IOPanicPlatform, IOPlatformExpert);
+ 
++/*
++ * hw.machine and hw.model. The generic IOPlatformExpert answers neither, so both sysctls failed with EINVAL; configd's
++ * InterfaceNamer stores hw.model in NetworkInterfaces.plist and dies on the NULL (an NSException, then abort), over
++ * and over. Answer as a Mac does: the machine is the architecture, the model the device tree root's "model".
++ */
++bool
++IOPanicPlatform::getMachineName(char * name, int maxLength)
++{
++	strlcpy(name, "x86_64", maxLength);
++	return true;
++}
++
++bool
++IOPanicPlatform::getModelName(char * name, int maxLength)
++{
++	IORegistryEntry * root = getProvider();         /* the device tree root, IOPlatformExpertDevice */
++	OSData          * model = root ? OSDynamicCast(OSData, root->getProperty("model")) : NULL;
++
++	if (model == NULL || model->getLength() == 0) {
++		return false;
++	}
++	strlcpy(name, (const char *) model->getBytesNoCopy(), MIN((unsigned int) maxLength, model->getLength() + 1));
++	return true;
++}
++
+ 
+ extern "C" unsigned long linux64_hook;
+ 
