@@ -4,8 +4,10 @@ cpuid_set_cpufamily knows CPUs by model number, and cpuid_set_info panics with
 "Unsupported CPU" on any other. Hosted on Linux, the kernel runs on whatever the
 machine has: Core 2s before Penryn (Merom and Conroe, models 0x0f and 0x16, which
 Apple dropped) and parts newer than the table stopped the boot before the console.
-Pick the nearest family instead: for Intel's family 6 by instruction set (AVX2,
-AVX, SSE4.2, else Penryn), for AMD by family number. NetBurst stays unsupported.
+Pick the nearest family instead: for family 6 by instruction set (AVX2, AVX,
+SSE4.2, else Penryn), whatever the vendor string says (KVM on an AMD host shows
+an Intel model with AMD's), and for AMD by family number. NetBurst stays
+unsupported.
 
 --- a/osfmk/i386/cpuid.c
 +++ b/osfmk/i386/cpuid.c
@@ -14,13 +16,13 @@ AVX, SSE4.2, else Penryn), for AMD by family number. NetBurst stays unsupported.
  	}
  
 +	/*
-+	 * A model the table doesn't name, from a vendor it knows: an Intel Core 2 before Penryn (Merom,
-+	 * Conroe), or a part newer than the table. Take the nearest family instead of refusing to boot:
-+	 * by instruction set for Intel's family 6, by family number for AMD. Intel's NetBurst
-+	 * (family 0x0f) stays unsupported.
++	 * A model the table doesn't name: an Intel Core 2 before Penryn (Merom, Conroe), a part newer than
++	 * the table, or a family 6 model that a hypervisor shows with the host's vendor string. Take the
++	 * nearest family instead of refusing to boot: by instruction set for family 6 (whatever the vendor,
++	 * like the table above), by family number for AMD. Intel's NetBurst (family 0x0f) stays unsupported.
 +	 */
 +	if (cpufamily == CPUFAMILY_UNKNOWN) {
-+		if (info_p->cpuid_ven == CPUID_VEN_INTEL && info_p->cpuid_family == 6) {
++		if (info_p->cpuid_family == 6) {
 +			if (info_p->cpuid_leaf7_features & CPUID_LEAF7_FEATURE_AVX2) {
 +				cpufamily = CPUFAMILY_INTEL_HASWELL;
 +			} else if (info_p->cpuid_features & CPUID_FEATURE_AVX1_0) {

@@ -45,7 +45,8 @@ before it (AVX2, AVX, AES-NI, SSE4.2, SSE4.1); set `QEMU_CPU` to run any of them
   last entries point at XNU's PML4. CI boots that case emulated (`QEMU_ACCEL=tcg GUEST_5LEVEL=1` with an `la57` CPU
   model). Its other boots pass `no5lvl` to the guest kernel, so they don't depend on the runner's CPU.
 - All of this is QEMU's CPU models on a newer host, not old machines. AMD is untested: under KVM on an Intel host the
-  guest keeps Intel's vendor string, and forcing AMD's stops the guest's own Linux before `xnu.ko` loads.
+  guest keeps Intel's vendor string, and forcing AMD's stops the guest's own Linux before `xnu.ko` loads. The reverse
+  does run: on an AMD runner, KVM shows the Intel models with AMD's vendor string, and they boot.
 
 ## Build & QEMU/KVM Verification
 
