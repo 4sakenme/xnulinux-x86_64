@@ -62,6 +62,16 @@ jobs:
             if [ $ok = 1 ]; then echo "$cpu: ok"; else echo "$cpu: FAILED"; failed="$failed $cpu"; fi
           done
           [ -z "$failed" ] || { echo "failed on:$failed"; exit 1; }
+      # 5-level paging (LA57), which Linux turns on wherever the CPU has it (Zen 4 and later, Ice Lake Xeons and later).
+      # Emulated, so the step runs the same whatever CPU the runner has; the boots above keep 4-level paging.
+      - name: Boot with 5-level paging (emulated)
+        run: |
+          QEMU_ACCEL=tcg QEMU_CPU=Icelake-Server,+la57,-pdpe1gb GUEST_5LEVEL=1 KVM_TIMEOUT=300s \
+            KERNEL_IMAGE=build/kc-x86_64.bin DISK_IMAGE=build/puredarwin-x86_64.img \
+            bash scripts/x86_64/run-kvm-test.sh > boot-la57.log 2>&1 || true
+          for want in 'mapped, 5-level paging' 'Hello from x86_64 Darwin userspace! PID=1 (/sbin/launchd)' 'hosted system halted' 'KVM-INIT: DONE'; do
+            grep -qF "$want" boot-la57.log || { tail -40 boot-la57.log; echo "missing from the serial log: $want"; exit 1; }
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

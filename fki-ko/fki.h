@@ -220,6 +220,9 @@ fki_u64 fki_x86_fs_read(void);
 void fki_x86_fs_write(fki_u64 fs);
 int fki_x86_pml4_set(unsigned int idx, fki_u64 desc);
 void fki_x86_pml4_copy_kernel(void *dst_pml4);
+/* 5-level paging (CR4.LA57): CR3 must hold a PML5; fki_x86_pml5_fill makes one around an XNU PML4. */
+int fki_x86_la57(void);
+void fki_x86_pml5_fill(void *dst_pml5, fki_u64 pml4_pa);
 
 struct fki_x86_user_frame {
 	fki_u64 rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;

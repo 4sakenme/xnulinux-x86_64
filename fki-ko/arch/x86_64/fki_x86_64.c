@@ -603,11 +603,39 @@ EXPORT_SYMBOL(fki_contig_free);
  * Window descriptors are kept non-global (_PAGE_GLOBAL cleared) and flushed
  * with CR3 NOFLUSH=0 so they never leak across CR3 switches.
  */
+/*
+ * The PML4 that holds the top 256 TiB, where XNU's windows go. With 4-level paging it is the CR3 table itself;
+ * with 5-level paging (CR4.LA57, which Linux turns on wherever the CPU has it) CR3 holds a PML5 and this is the
+ * table under its last entry, shared by every process.
+ */
+static u64 *fki_top_pml4(void)
+{
+	u64 *t = phys_to_virt(__read_cr3() & 0x000ffffffffff000ULL);
+
+	if (__read_cr4() & X86_CR4_LA57) {
+		u64 e = READ_ONCE(t[511]);
+
+		if (!(e & 1))
+			return NULL;
+		t = phys_to_virt(e & 0x000ffffffffff000ULL);
+	}
+	return t;
+}
+
+int fki_x86_la57(void)
+{
+	return !!(__read_cr4() & X86_CR4_LA57);
+}
+EXPORT_SYMBOL(fki_x86_la57);
+
 int fki_window_l1(unsigned long va, unsigned long long **l1_va, fki_u64 *l1_pa)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *pml4 = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
-	u64 e = READ_ONCE(pml4[(va >> 39) & 511]);
+	u64 *pml4 = fki_top_pml4();
+	u64 e;
+
+	if (!pml4)
+		return -ENOENT;
+	e = READ_ONCE(pml4[(va >> 39) & 511]);
 
 	if (!(e & 1))
 		return -ENOENT;
@@ -629,10 +657,9 @@ EXPORT_SYMBOL(fki_window_set);
 
 int fki_x86_pml4_set(unsigned int idx, fki_u64 desc)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *pml4 = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
+	u64 *pml4 = fki_top_pml4();
 
-	if (idx >= 512)
+	if (idx >= 512 || !pml4)
 		return -EINVAL;
 	if (desc && pml4[idx])
 		return -EBUSY;
@@ -646,17 +673,37 @@ EXPORT_SYMBOL(fki_x86_pml4_set);
 
 void fki_x86_pml4_copy_kernel(void *dst_pml4)
 {
-	u64 cr3 = __read_cr3() & ~0xfffULL;
-	u64 *src = phys_to_virt(cr3 & 0x000ffffffffff000ULL);
+	u64 *src = fki_top_pml4();
 	u64 *dst = dst_pml4;
 	int i;
 
 	for (i = 0; i < 256; i++)
 		dst[i] = 0;
 	for (i = 256; i < 512; i++)
-		dst[i] = READ_ONCE(src[i]);
+		dst[i] = src ? READ_ONCE(src[i]) : 0;
 }
 EXPORT_SYMBOL(fki_x86_pml4_copy_kernel);
+
+/*
+ * With 5-level paging, give an XNU PML4 the PML5 that CR3 must hold. XNU's addresses all fit 4-level paging:
+ * user space sits under PML5[0] and the kernel half under PML5[511], so both entries point at the one PML4,
+ * as the CR3 table did with 4-level paging. Linux's other kernel ranges (direct map, vmalloc, vmemmap) live in
+ * PML5[256..510] with 5-level paging and are copied, so interrupts and hooks taken on XNU's CR3 still find them.
+ */
+void fki_x86_pml5_fill(void *dst_pml5, fki_u64 pml4_pa)
+{
+	u64 *src = phys_to_virt(__read_cr3() & 0x000ffffffffff000ULL);
+	u64 *dst = dst_pml5;
+	int i;
+
+	for (i = 1; i < 256; i++)
+		dst[i] = 0;
+	for (i = 256; i < 511; i++)
+		dst[i] = READ_ONCE(src[i]);
+	dst[0] = pml4_pa | 7ULL;	/* P|RW|US: the PML4 entries below decide who may use what */
+	dst[511] = pml4_pa | 7ULL;
+}
+EXPORT_SYMBOL(fki_x86_pml5_fill);
 
 int fki_x86_run_user(struct fki_x86_user_frame *u)
 {

@@ -87,7 +87,13 @@ _Static_assert(sizeof(struct i386_boot_args) == 4096, "i386_boot_args must be 40
 unsigned char *xnu_fb_va;
 u64_t xnu_fb_size;
 
-static struct fki_region kern_pd, physmap_pd, physmap_pdpt, xnu_pml4;
+static struct fki_region kern_pd, physmap_pd, physmap_pdpt, xnu_pml4, xnu_pml5;
+/*
+ * With 5-level paging every CR3 XNU runs on is a PML5 around one of its PML4s (fki_x86_pml5_fill);
+ * xnu_kern_cr3 is the one around xnu_pml4, or xnu_pml4 itself with 4-level paging.
+ */
+static int xnu_la57;
+static u64_t xnu_kern_cr3;
 static unsigned long long *kern_pdpt;
 static int kern_pdpt_owned;
 static int pml4_physmap_owned;
@@ -102,22 +108,25 @@ struct xnu_user_as {
 	u64_t handle;
 	unsigned long long *pml4_va;
 	u64_t pml4_pa;
+	unsigned long long *pml5_va;	/* 5-level paging only */
+	u64_t cr3;			/* what CR3 holds for this address space */
 };
 static struct xnu_user_as user_as[XNU_MAX_USER_AS];
 
 static unsigned long long *kmap_pt_alloc(u64_t *pa_out);
 
-static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create)
+/* An address space's PML4; *cr3_out gets the value CR3 needs for it. */
+static unsigned long long *get_user_pml4(u64_t handle, u64_t *cr3_out, int create)
 {
 	if (!handle) {
-		if (pa_out)
-			*pa_out = xnu_pml4.pa;
+		if (cr3_out)
+			*cr3_out = xnu_kern_cr3;
 		return xnu_pml4.va;
 	}
 	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
 		if (user_as[i].handle == handle) {
-			if (pa_out)
-				*pa_out = user_as[i].pml4_pa;
+			if (cr3_out)
+				*cr3_out = user_as[i].cr3;
 			return user_as[i].pml4_va;
 		}
 	}
@@ -132,11 +141,22 @@ static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create
 					return 0;
 				user_as[i].pml4_va = va;
 				user_as[i].pml4_pa = pa;
+				user_as[i].cr3 = pa;
+			}
+			if (xnu_la57 && !user_as[i].pml5_va) {
+				u64_t pa = 0;
+				unsigned long long *va = kmap_pt_alloc(&pa);
+				if (!va)
+					return 0;
+				user_as[i].pml5_va = va;
+				user_as[i].cr3 = pa;
 			}
 			fki_x86_pml4_copy_kernel(user_as[i].pml4_va);
+			if (user_as[i].pml5_va)
+				fki_x86_pml5_fill(user_as[i].pml5_va, user_as[i].pml4_pa);
 			user_as[i].handle = handle;
-			if (pa_out)
-				*pa_out = user_as[i].pml4_pa;
+			if (cr3_out)
+				*cr3_out = user_as[i].cr3;
 			return user_as[i].pml4_va;
 		}
 	}
@@ -145,10 +165,10 @@ static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create
 
 void xnu_as_switch_x86_64(u64_t as_handle)
 {
-	u64_t pa = xnu_pml4.pa;
-	if (!get_user_pml4(as_handle, &pa, 1))
-		pa = xnu_pml4.pa;
-	xnu_W.xnu_cr3 = pa;
+	u64_t cr3 = xnu_kern_cr3;
+	if (!get_user_pml4(as_handle, &cr3, 1))
+		cr3 = xnu_kern_cr3;
+	xnu_W.xnu_cr3 = cr3;
 }
 
 static unsigned long long *kmap_pt_va(u64_t pa);
@@ -187,8 +207,8 @@ void xnu_as_destroy_x86_64(u64_t as_handle)
 					user_as[i].pml4_va[j] = 0;
 				}
 			}
-			if (xnu_W.xnu_cr3 == user_as[i].pml4_pa)
-				xnu_W.xnu_cr3 = xnu_pml4.pa;
+			if (xnu_W.xnu_cr3 == user_as[i].cr3)
+				xnu_W.xnu_cr3 = xnu_kern_cr3;
 			user_as[i].handle = 0;
 			return;
 		}
@@ -644,6 +664,13 @@ void xnu_boot_cleanup_x86_64(void)
 		user_as[i].handle = 0;
 		user_as[i].pml4_va = 0;
 		user_as[i].pml4_pa = 0;
+		user_as[i].pml5_va = 0;
+		user_as[i].cr3 = 0;
+	}
+	xnu_kern_cr3 = 0;
+	if (xnu_pml5.va) {
+		fki_contig_free(&xnu_pml5);
+		xnu_pml5.va = 0;
 	}
 	if (xnu_pml4.va) {
 		fki_contig_free(&xnu_pml4);
@@ -684,7 +711,11 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	xnu_logkv("xnu: contiguous DRAM phys", xnu_img.region.pa);
 	xnu_logkv("xnu: contiguous DRAM size", xnu_img.region.size);
 
-	/* Map up to 1 GiB of DRAM into PML4[511].PDPT[0] (KERNEL_BASE) and PML4[480].PDPT[0] (PHYSMAP) */
+	/*
+	 * Map up to 1 GiB of DRAM into PML4[511].PDPT[0] (KERNEL_BASE) and PML4[480].PDPT[0] (PHYSMAP). With 5-level
+	 * paging these are entries of the PML4 under PML5[511], which holds the same addresses.
+	 */
+	xnu_la57 = fki_x86_la57();
 	boot_map = xnu_img.region.size;
 	if (boot_map > (1ULL << 30))
 		boot_map = (1ULL << 30);
@@ -735,8 +766,18 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	fki_window_set(&kern_pdpt[0], kern_pd.pa | (1ULL << 1) | 1ULL);
 	kern_pdpt_owned = 1;
 	fki_x86_pml4_copy_kernel(xnu_pml4.va);
-	xnu_W.xnu_cr3 = xnu_pml4.pa;
-	xnu_logs("xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped");
+	xnu_kern_cr3 = xnu_pml4.pa;
+	if (xnu_la57) {
+		if (fki_contig_alloc(4096, &xnu_pml5)) {
+			xnu_logs("xnu: failed to allocate the PML5");
+			return -12;
+		}
+		fki_x86_pml5_fill(xnu_pml5.va, xnu_pml4.pa);
+		xnu_kern_cr3 = xnu_pml5.pa;
+	}
+	xnu_W.xnu_cr3 = xnu_kern_cr3;
+	xnu_logs(xnu_la57 ? "xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped, 5-level paging"
+			  : "xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped");
 
 	unsigned char *base = (unsigned char *)XNU_X86_KERNEL_BASE;
 	err = macho_copy(&xnu_img, base + image_off);

@@ -15,6 +15,9 @@ cd "$ROOT"
 # QEMU_INPUT=PATH adds a second serial port on that unix socket: evdev records written there (tools/hosted/xnu-input.py
 # --file /dev/stdout ... | socat - UNIX-CONNECT:PATH) reach XnuInput as keyboard and pointer input.
 # QEMU_CPU overrides the guest CPU model (default host,+invtsc), e.g. Westmere,+invtsc to check an older CPU.
+# QEMU_ACCEL=tcg emulates the CPU instead of using KVM (give QEMU_CPU a named model then).
+# The guest kernel boots with no5lvl, so the result doesn't depend on whether the host CPU has 5-level paging (LA57);
+# GUEST_5LEVEL=1 leaves it out, to test xnu.ko under 5-level paging on a CPU model with la57.
 KVER=$(uname -r)
 if [ -n "${GUEST_KDIR:-}" ]; then
 	KDIR="$GUEST_KDIR"
@@ -140,8 +143,10 @@ rm -f "$LOG"
 CARVE_MB=$(( ${XNU_RAM_MB:-768} + 256 ))
 QEMU_GB=$(( (5120 + CARVE_MB + 1023) / 1024 - 1 ))
 [ "$QEMU_GB" -ge 6 ] || QEMU_GB=6
+PAGING_ARG=no5lvl
+[ "${GUEST_5LEVEL:-0}" = 1 ] && PAGING_ARG=
 timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
-	-enable-kvm -cpu "${QEMU_CPU:-host,+invtsc}" \
+	-accel "${QEMU_ACCEL:-kvm}" -cpu "${QEMU_CPU:-host,+invtsc}" \
 	-m "${QEMU_GB}G" -smp "${QEMU_SMP:-2}" -display none -no-reboot \
 	${QEMU_MONITOR:+-monitor "unix:$QEMU_MONITOR,server,nowait"} \
 	-serial "file:$LOG" \
@@ -149,7 +154,7 @@ timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
 	-kernel "${GUEST_KERNEL:-/boot/vmlinuz-linux}" \
 	-initrd "$INITRD" \
 	"${DRIVE_ARGS[@]}" \
-	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true
+	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G $PAGING_ARG ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true
 
 echo "=== Serial log ($LOG) ==="
 cat "$LOG"

@@ -40,6 +40,10 @@ before it (AVX2, AVX, AES-NI, SSE4.2, SSE4.1); set `QEMU_CPU` to run any of them
   (patch 0013). That covers both the Core 2s before Penryn (Merom, Conroe) and Intel parts newer than the table.
 - Tahoe Recovery multi-user (a local disk, see M4) has been booted to the Recovery Assistant window on the SandyBridge,
   Penryn and Conroe models, with no process killed for an unsupported instruction.
+- 5-level paging (LA57) works. Linux turns it on wherever the CPU has it (Zen 4 and later, Ice Lake Xeons and later).
+  `fki.ko` then finds XNU's windows in the PML4 under PML5[511], and every CR3 XNU runs on is a PML5 whose first and
+  last entries point at XNU's PML4. CI boots that case emulated (`QEMU_ACCEL=tcg GUEST_5LEVEL=1` with an `la57` CPU
+  model). Its other boots pass `no5lvl` to the guest kernel, so they don't depend on the runner's CPU.
 - All of this is QEMU's CPU models on a newer host, not old machines. AMD is untested: under KVM on an Intel host the
   guest keeps Intel's vendor string, and forcing AMD's stops the guest's own Linux before `xnu.ko` loads.
 
