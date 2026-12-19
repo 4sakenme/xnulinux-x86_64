@@ -30,6 +30,19 @@ Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linu
    - Verified in QEMU/KVM: `libignition` completes, `dyld` maps `/System/Library/dyld/dyld_shared_cache_x86_64`, real `/sbin/launchd` executes boot tasks (`mount`, `sysctl`, `grep`, `bs-data-tasks`, `umount`), and single-user boot (`-s`) reaches the interactive `/bin/bash` prompt cleanly.
    - Added periodic `fb_dump_ms` host kthread (`xnu-fb`) in `xnu-ko/arch/x86_64/xnu_main_x86_64.c` for continuous live framebuffer streaming alongside halt-time flush.
 
+## CPUs
+
+The hosted kernel runs on Intel CPUs from the Core 2 on. CI boots the launchd smoke test on the runner's CPU and on
+QEMU's Haswell, SandyBridge, Westmere, Nehalem, Penryn and Conroe models, each one an instruction set short of the one
+before it (AVX2, AVX, AES-NI, SSE4.2, SSE4.1); set `QEMU_CPU` to run any of them locally.
+
+- A CPU model that XNU's family table doesn't name gets the nearest family instead of an "Unsupported CPU" panic
+  (patch 0013). That covers both the Core 2s before Penryn (Merom, Conroe) and Intel parts newer than the table.
+- Tahoe Recovery multi-user (a local disk, see M4) has been booted to the Recovery Assistant window on the SandyBridge,
+  Penryn and Conroe models, with no process killed for an unsupported instruction.
+- All of this is QEMU's CPU models on a newer host, not old machines. AMD is untested: under KVM on an Intel host the
+  guest keeps Intel's vendor string, and forcing AMD's stops the guest's own Linux before `xnu.ko` loads.
+
 ## Build & QEMU/KVM Verification
 
 > **Safety Note:** Never load `fki.ko` or `xnu.ko` on the host machine. All module tests run inside an isolated QEMU/KVM guest via `scripts/x86_64/run-kvm-test.sh`.

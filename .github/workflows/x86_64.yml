@@ -47,6 +47,21 @@ jobs:
           for want in 'Hello from x86_64 Darwin userspace! PID=1 (/sbin/launchd)' 'hosted system halted' 'KVM-INIT: DONE'; do
             grep -qF "$want" boot.log || { echo "missing from the serial log: $want"; exit 1; }
           done
+      # The same boot on older guest CPU models, down to a Core 2 before Penryn: each drops an instruction set the one
+      # above has (AVX2, AVX, AES-NI, SSE4.2, SSE4.1), which is what the machines people want to run this on lack.
+      - name: Boot on older CPU models
+        run: |
+          failed=
+          for cpu in Haswell SandyBridge Westmere Nehalem Penryn Conroe; do
+            QEMU_CPU=$cpu KERNEL_IMAGE=build/kc-x86_64.bin DISK_IMAGE=build/puredarwin-x86_64.img KVM_TIMEOUT=120s \
+              bash scripts/x86_64/run-kvm-test.sh > "boot-$cpu.log" 2>&1 || true
+            ok=1
+            for want in 'Hello from x86_64 Darwin userspace! PID=1 (/sbin/launchd)' 'hosted system halted' 'KVM-INIT: DONE'; do
+              grep -qF "$want" "boot-$cpu.log" || ok=0
+            done
+            if [ $ok = 1 ]; then echo "$cpu: ok"; else echo "$cpu: FAILED"; failed="$failed $cpu"; fi
+          done
+          [ -z "$failed" ] || { echo "failed on:$failed"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -54,4 +69,5 @@ jobs:
           path: |
             xnu-build.log
             boot.log
+            boot-*.log
           if-no-files-found: ignore
