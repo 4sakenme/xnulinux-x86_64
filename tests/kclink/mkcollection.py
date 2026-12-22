@@ -39,16 +39,18 @@ def region(layout, name):
     return next((int(off, 16), int(size, 16)) for n, off, size, prot, sect in layout['segments'] if n == name)
 
 
-def stand_in_kernel(layout=LAYOUT, base=BASE, data_at=0, prelink_data=None, more=()):
+def stand_in_kernel(layout=LAYOUT, base=BASE, data_at=0, prelink_data=None, more=(), data_symbols=()):
     """A kernel for a collection of this layout whose header is at base: each segment at the start of its region.
     data_at: where in its data _kernel_data is; prelink_data: the offset in the collection of an empty __PRELINK_DATA
-    segment (where a kernel has its kexts' data start); more: further segments, (name, offset in the collection).
+    segment (where a kernel has its kexts' data start); more: further segments, (name, offset in the collection);
+    data_symbols: further symbols, (name, offset in its data).
     Returns (the file, {symbol: address}, [(address of a pointer, its target, how it is signed)])."""
     regions = ('__PRELINK_TEXT', '__DATA_CONST', '__TEXT_EXEC', '__DATA')
     text, dc, exec_, data = (base + region(layout, n)[0] for n in regions)
     info = base + int(layout['kernel_linkinfo'][0], 16)
     symbols = [('_kernel_start', exec_, True), ('_kernel_func', exec_ + 4, True),
                ('_kernel_private', exec_ + 12, False), ('_kernel_data', data + data_at, True)]
+    symbols += [(name, data + off, False) for name, off in data_symbols]
     # threaded rebases: two chains, one with its last pointer over the end of a page
     chains = [[(dc, exec_ + 4, None), (dc + 8, exec_ + 4, (KEY_IA, 0x1234, 1))],
               [(dc + 0x3ffc, data, None), (dc + 0x4008, data + 8, (KEY_DA, 0, 0))]]
@@ -105,7 +107,7 @@ def kext_two():
     return [o]
 
 
-def kext_three(pointer_to='_helper'):
+def kext_three(pointer_to='_helper', addend=0):
     """A kext with a pointer to a symbol of the first one (and no word of it among its libraries)."""
     o = Object()
     t = o.text(RET, RET)
@@ -113,7 +115,7 @@ def kext_three(pointer_to='_helper'):
     o.define('_three_start', t)
     o.define('_three_stop', t, 4)
     o.define('_three_pointer', d)
-    o.pointer(d, 0, o.undefined(pointer_to))
+    o.pointer(d, 0, o.undefined(pointer_to), addend)
     return [o]
 
 

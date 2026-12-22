@@ -14,8 +14,9 @@ KERNEL is the kernel, linked at the addresses of its slots in the collection (th
 The output's addresses are the kernel's: the collection's header sits as far below the kernel's __TEXT as in BASE.
 
 Every pointer goes into the collection's chained fixups (DYLD_CHAINED_PTR_64_KERNEL_CACHE). A kept kext's pointers into
-BASE's kernel go to the same symbol in KERNEL (BASE's kernel symbol table names them); --rebind sends the pointer at
-ADDRESS (in BASE) to another of KERNEL's symbols.
+BASE's kernel go to the same symbol in KERNEL (BASE's kernel symbol table names them), one into a symbol's bytes as
+far into the symbol of that name, which has to be that long in KERNEL; --rebind sends the pointer at ADDRESS (in BASE)
+to another of KERNEL's symbols.
 
 A native kext's spec (JSON): name, bundle, version, objects (a JSON list of object files; relative paths are from the
 directory kclink runs in), start, stop, libraries, personalities, plist (more Info.plist keys), patch_personalities
@@ -23,6 +24,7 @@ directory kclink runs in), start, stop, libraries, personalities, plist (more In
 kernel or kept kext uses, first fit. Its symbols, as linked, are written to OUTPUT with suffix .natives.json."""
 import argparse
 import base64
+import bisect
 import json
 import os
 import plistlib
@@ -236,13 +238,16 @@ def main():
     for n, t, sc, d, v in old_kernel.symbols():
         if not t & N_STAB and (t & N_TYPE) == N_SECT:
             old_ksyms.setdefault(v, []).append(n)
-    ksyms, kexports = {}, {}
+    old_starts = sorted(old_ksyms)
+    ksyms, kexports, kstarts = {}, {}, set()
     for n, t, sc, d, v in kernel.symbols():
         if not t & N_STAB and (t & N_TYPE) == N_SECT:
+            kstarts.add(v)
             if t & N_EXT:
                 kexports[n] = ksyms[n] = v
             else:
                 ksyms.setdefault(n, v)
+    kstarts = sorted(kstarts)
 
     def in_old_kernel(va):
         return any(s.contains(va) for s in old_kernel.segments if s.name != '__LINKEDIT')
@@ -282,12 +287,18 @@ def main():
             fixups[loc] = Fixup(u64(f.target + slide), f.key, f.div, f.addr_div)
             continue
         if in_old_kernel(f.target):
-            names = old_ksyms.get(f.target, [])
+            i = bisect.bisect_right(old_starts, f.target)
+            start = old_starts[i - 1] if i else f.target
+            names, into = old_ksyms.get(start, []), f.target - start
             new = next((kexports[n] for n in names if n in kexports), None)
             if new is None:
                 new = next((ksyms[n] for n in names if n in ksyms), None)
+            if new is not None and into:
+                i = bisect.bisect_right(kstarts, new)
+                new = new + into if i == len(kstarts) or new + into < kstarts[i] else None
             if new is None:
-                unbound.setdefault(owner, set()).add(f'{names[0] if names else "?"} ({f.target:#x})')
+                unbound.setdefault(owner, set()).add(f'{names[0] if names else "?"}{f"+{into:#x}" if into else ""}'
+                                                     f' ({f.target:#x})')
                 continue
             to_kernel += 1
             fixups[loc] = Fixup(new, f.key, f.div, f.addr_div)

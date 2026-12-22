@@ -339,6 +339,29 @@ class Kept(unittest.TestCase):
             status, out, err = self.relink('--native', self.w.native(spec, kext_three('_kernel_data')))
             self.assertEqual((status, err), (1, f'kclink: {why}\n'))
 
+    def test_a_pointer_into_a_symbol_of_the_kernel(self):
+        """As far into the symbol of that name in the new kernel, if the symbol is that long there."""
+        w = self.w
+        status, out, err = w.link('--native', w.native(SPEC_THREE, kext_three('_kernel_data', 4)), output='into.kc')
+        self.assertEqual((status, err), (0, ''))
+        at = w.collection('into.kc').natives['_three_pointer']
+        status, out, err = w.link('--keep', THREE, base='into.kc', kernel='kernel2', output='again.kc')
+        self.assertEqual((status, err), (0, ''))
+        self.assertEqual(w.collection('again.kc').pointer(at + SLIDE), (self.ksyms2['_kernel_data'] + 4, None))
+        w.kernel('kernel3', base=BASE + SLIDE, data_at=0x40, data_symbols=[('_kernel_next', 0x42)])
+        status, out, err = w.link('--keep', THREE, base='into.kc', kernel='kernel3', output='again.kc')
+        self.assertEqual(status, 1)
+        was = self.ksyms['_kernel_data'] + 4
+        self.assertIn(f'{THREE}: pointers to nothing in the output: _kernel_data+0x4 ({was:#x})', err)
+        # below the kernel's first symbol: no name for it
+        status, out, err = w.link('--native', w.native(SPEC_THREE, kext_three('_kernel_start', -0x10000)),
+                                  output='below.kc')
+        self.assertEqual((status, err), (0, ''))
+        status, out, err = w.link('--keep', THREE, base='below.kc', kernel='kernel2', output='again.kc')
+        self.assertEqual(status, 1)
+        was = self.ksyms['_kernel_start'] - 0x10000
+        self.assertIn(f'{THREE}: pointers to nothing in the output: ? ({was:#x})', err)
+
     def test_a_kept_kext_that_points_into_one_that_is_not(self):
         w = self.w
         status, out, err = w.link('--native', w.native(SPEC_ONE, kext_one()), w.native(SPEC_THREE, kext_three()),

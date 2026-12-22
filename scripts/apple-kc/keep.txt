@@ -37,3 +37,6 @@ com.apple.iokit.IOAVFamily
 com.apple.driver.AppleVirtualPlatform
 com.apple.driver.AppleVPCredentialManager
 com.apple.driver.AppleVPKeyStore
+# fairplayd's kernel side (matches IOResources): without it fairplayd exits as soon as launchd starts it, and what waits
+# for it never answers (AMPLibraryAgent)
+com.apple.driver.FairPlayIOKit
