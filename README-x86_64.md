@@ -2,6 +2,8 @@
 
 Hosted Darwin/XNU (`xnu-12377.121.6 / RELEASE_X86_64`) running in Ring 0 on Linux `x86_64` via `fki.ko` (`GPL-2.0-only`) and `xnu.ko` (`APSL-2.0`), with isolated QEMU/KVM testing.
 
+Current state, the rules the code depends on, open problems and notes on real machines: [docs/x86_64-status.md](docs/x86_64-status.md).
+
 ## Milestones Achieved
 
 1. **M1.1 & M1.2 — Linux Ring-0 Host Layer & Shadow IDT**
