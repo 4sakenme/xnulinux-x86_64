@@ -1,0 +1,51 @@
+x86_64: hosted return to user loads the thread's FP/SIMD state
+
+XNU restores a thread's FP/SIMD registers lazily: fpu_switch_context saves the
+outgoing thread's registers, loads the default state and sets CR0.TS, and the
+thread's first FP instruction takes #NM, whose handler (fpnoextflt) loads its
+state. Hosted on Linux, set_ts() does nothing (Linux would take the #NM), so
+that load never happened. A thread switched out while in the kernel, such as a
+page fault waiting for the disk or a blocking call, returned to user mode with
+the default state or another thread's in its XMM registers, in the middle of
+whatever it was computing. Userland data went wrong at random: getopt
+rejecting an option the program has, CoreFoundation's "size unreasonably big"
+trap, WindowServer calling through a non-canonical pointer, xpcproxy crashing
+tens of milliseconds after spawn.
+
+The hosted return-to-user loop now does what the #NM would have done: when the
+thread has no FP state yet, or its state is in memory (fp_valid), it calls
+fpnoextflt() before running user code.
+
+--- a/osfmk/i386/linux64_x86.c	2026-12-19 03:04:29.271420018 +0000
++++ b/osfmk/i386/linux64_x86.c	2026-12-19 03:04:29.271539318 +0000
+@@ -13,6 +13,7 @@
+ #include <vm/vm_map_xnu.h>
+ #include <vm/vm_fault.h>
+ #include <i386/thread.h>
++#include <i386/fpu.h>
+ #include <kern/task.h>
+ #include <kern/kern_types.h>
+ #include <linux64/linux64.h>
+@@ -219,6 +220,22 @@
+ 		uf.cr2 = 0;
+ 		uf.gs_base = current_thread()->machine.cthread_self;
+ 
++		/*
++		 * Hosted, CR0.TS stays clear (Linux would take the #NM), so the #NM that brings a thread's FP/SIMD state back
++		 * after a context switch never comes: fpu_switch_context saves the old thread's registers and leaves the
++		 * default state live, and the thread went back to user mode with the default state, or another thread's, in
++		 * its XMM registers. Any thread switched out while in the kernel (a page fault waiting for the disk, a blocking
++		 * call) then came back with its vector registers changed under it. Load the state here, as the #NM would.
++		 */
++		{
++			pcb_t pcb = THREAD_TO_PCB(current_thread());
++			struct x86_fx_thread_state *ifps = pcb->ifps;
++
++			if (ifps == NULL || ifps->fp_valid) {
++				fpnoextflt();
++			}
++		}
++
+ 		if (linux64_call(LINUX64_CALL_RUN_USER, &uf) != 0) {
+ 			return;
+ 		}

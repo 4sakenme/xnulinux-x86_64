@@ -7,8 +7,21 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 
+# The guest boots GUEST_KERNEL and the modules are built against GUEST_KDIR (scripts/x86_64/guest-kernel.sh makes a
+# pair that is not the host's); without them, the host's own kernel and headers.
+# XNU_RAM_MB sets XNU's memory (default 768). xnu.ko maps and reports at most 1 GiB of it to XNU for now.
+# QEMU_SMP=N sets the guest's CPU count (default 2).
+# QEMU_MONITOR=PATH opens QEMU's monitor on that unix socket (to look at a guest that stops making progress).
+# QEMU_INPUT=PATH adds a second serial port on that unix socket: evdev records written there (tools/hosted/xnu-input.py
+# --file /dev/stdout ... | socat - UNIX-CONNECT:PATH) reach XnuInput as keyboard and pointer input.
+# QEMU_CPU overrides the guest CPU model (default host,+invtsc), e.g. Westmere,+invtsc to check an older CPU.
+# QEMU_ACCEL=tcg emulates the CPU instead of using KVM (give QEMU_CPU a named model then).
+# The guest kernel boots with no5lvl, so the result doesn't depend on whether the host CPU has 5-level paging (LA57);
+# GUEST_5LEVEL=1 leaves it out, to test xnu.ko under 5-level paging on a CPU model with la57.
 KVER=$(uname -r)
-if [ -d "/lib/modules/$KVER/build" ]; then
+if [ -n "${GUEST_KDIR:-}" ]; then
+	KDIR="$GUEST_KDIR"
+elif [ -d "/lib/modules/$KVER/build" ]; then
 	KDIR="/lib/modules/$KVER/build"
 elif [ -d "$ROOT/build/kheaders/usr/lib/modules/$KVER/build" ]; then
 	KDIR="$ROOT/build/kheaders/usr/lib/modules/$KVER/build"
@@ -110,6 +123,9 @@ cp "$ROOT/build/x86_64/kernel-m12.macho" "$INITRAMFS/lib/firmware/xnu/kernel-m12
 if [ -n "${XNU_BOOTARGS:-}" ]; then
 	printf '%s' "$XNU_BOOTARGS" > "$INITRAMFS/xnu_bootargs"
 fi
+if [ -n "${XNU_RAM_MB:-}" ]; then
+	printf '%s' "$XNU_RAM_MB" > "$INITRAMFS/xnu_ram_mb"
+fi
 if [ -n "${XNU_IDLE_MAX:-}" ]; then
 	printf '%s' "$XNU_IDLE_MAX" > "$INITRAMFS/xnu_idle_max"
 fi
@@ -123,14 +139,22 @@ fi
 echo "=== Running QEMU/KVM ==="
 LOG=/tmp/xnulinux-kvm.log
 rm -f "$LOG"
+# fki's carve-out (XNU's memory + 256 MB) starts at 5 GB physical; QEMU puts RAM past the first 3 GB above 4 GB
+CARVE_MB=$(( ${XNU_RAM_MB:-768} + 256 ))
+QEMU_GB=$(( (5120 + CARVE_MB + 1023) / 1024 - 1 ))
+[ "$QEMU_GB" -ge 6 ] || QEMU_GB=6
+PAGING_ARG=no5lvl
+[ "${GUEST_5LEVEL:-0}" = 1 ] && PAGING_ARG=
 timeout "${KVM_TIMEOUT:-35s}" qemu-system-x86_64 \
-	-enable-kvm -cpu host,+invtsc \
-	-m 6G -smp 2 -display none -no-reboot \
+	-accel "${QEMU_ACCEL:-kvm}" -cpu "${QEMU_CPU:-host,+invtsc}" \
+	-m "${QEMU_GB}G" -smp "${QEMU_SMP:-2}" -display none -no-reboot \
+	${QEMU_MONITOR:+-monitor "unix:$QEMU_MONITOR,server,nowait"} \
 	-serial "file:$LOG" \
-	-kernel /boot/vmlinuz-linux \
+	${QEMU_INPUT:+-serial "unix:$QEMU_INPUT,server,nowait"} \
+	-kernel "${GUEST_KERNEL:-/boot/vmlinuz-linux}" \
 	-initrd "$INITRD" \
 	"${DRIVE_ARGS[@]}" \
-	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true
+	-append "console=ttyS0 nokaslr pti=off ibt=off panic=-1 mem=4G $PAGING_ARG ${KVM_LOGLEVEL:+loglevel=$KVM_LOGLEVEL}" || true
 
 echo "=== Serial log ($LOG) ==="
 cat "$LOG"

@@ -8,6 +8,10 @@
  * swapgs in Ring 0) and reload Linux's original IDT before Linux code runs.
  */
 
+#include <linux/linkage.h>
+#include <asm/nospec-branch.h>
+#include <asm/segment.h>
+
 #define MSR_GS_BASE 0xc0000101
 #define FKI_MAX_CPUS_MASK 0x1ff
 
@@ -16,6 +20,7 @@
 	.extern fki_x86_xnu_gs
 	.extern fki_x86_orig_idtr
 	.extern fki_x86_shadow_idtr
+	.extern fki_x86_shadow_idtr_cpu
 	.extern fki_x86_orig_handlers
 	.extern fki_x86_fault_cb
 	.extern fki_x86_exc_dispatch
@@ -61,7 +66,8 @@ fki_idt_vec_\vec:
 	shlq	$32, %rdx
 	orq	%rax, %rdx
 	movq	%rdx, %rdi
-	rdtscp				/* ecx = TSC_AUX (cpu in low 12 bits) */
+	movl	$__CPUNODE_SEG, %ecx	/* ecx = this CPU: the limit of Linux's CPUNODE segment (vgetcpu's LSL; */
+	lsl	%ecx, %ecx		/* no RDTSCP, which CPUs before Nehalem lack, and no %gs) */
 	andl	$FKI_MAX_CPUS_MASK, %ecx
 	leaq	fki_x86_xnu_gs(%rip), %rdx
 	movq	%rdi, (%rdx,%rcx,8)
@@ -91,16 +97,20 @@ fki_idt_vec_\vec:
 	call	fki_x86_exc_dispatch
 	testl	%eax, %eax
 	jnz	2f
-	/* Handled by XNU: restore XNU MSR_GS_BASE & Shadow IDT, then iretq. */
-	rdtscp
+	/* Handled by XNU: restore XNU MSR_GS_BASE & this CPU's Shadow IDT, then iretq. */
+	movl	$__CPUNODE_SEG, %ecx
+	lsl	%ecx, %ecx
 	andl	$FKI_MAX_CPUS_MASK, %ecx
+	movl	%ecx, %esi		/* rsi is restored below */
 	leaq	fki_x86_xnu_gs(%rip), %rdx
 	movq	(%rdx,%rcx,8), %rax
 	movq	%rax, %rdx
 	shrq	$32, %rdx
 	movl	$MSR_GS_BASE, %ecx
 	wrmsr
-	lidt	fki_x86_shadow_idtr(%rip)
+	shlq	$4, %rsi
+	leaq	fki_x86_shadow_idtr_cpu(%rip), %rdx
+	lidt	6(%rdx,%rsi)		/* fki_x86_shadow_idtr_cpu[cpu].d: limit 0x1000 + cpu, as XNU's IDTs */
 	popq	%r11
 	popq	%r10
 	popq	%r9
@@ -275,3 +285,30 @@ fki_x86_user_exit_asm:
 	xorl	%eax, %eax
 	ret
 	.size	fki_x86_user_exit_fault_asm, . - fki_x86_user_exit_fault_asm
+
+/*
+ * fki_run_on_stack(fn, arg, top): fn(arg) on the stack below top (the CPU's alternate stack, when Linux has to run
+ * while the current stack is XNU's), then back on the caller's stack. It lives in this file because objtool cannot
+ * follow the stack switch and skips the file; its indirect call is CALL_NOSPEC because objtool refuses a bare
+ * `call *%rax` in a MITIGATION_RETPOLINE kernel (Ubuntu's, for one), which would also bypass the kernel's mitigation.
+ * It returns with a plain ret, as the rest of the file does: RET's jump to __x86_return_thunk is patched only where
+ * objtool lists it, and an unpatched one warns ("Unpatched return thunk in use") on the alternate stack.
+ */
+	.globl	fki_run_on_stack
+	.type	fki_run_on_stack, @function
+fki_run_on_stack:
+	endbr64
+	pushq	%rbp
+	movq	%rsp, %rbp
+	movq	%rsp, %r10
+	movq	%rdx, %rsp
+	andq	$-16, %rsp
+	subq	$8, %rsp
+	pushq	%r10
+	movq	%rdi, %rax
+	movq	%rsi, %rdi
+	CALL_NOSPEC rax
+	popq	%rsp
+	popq	%rbp
+	ret
+	.size	fki_run_on_stack, . - fki_run_on_stack

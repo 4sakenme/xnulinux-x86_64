@@ -177,6 +177,12 @@ long xnu_hook(unsigned long stage, unsigned long a1, unsigned long a2)
 		xnu_as_destroy_x86_64(a1);
 		return 0;
 	}
+	if (stage == LINUX64_CALL_AS_UNMAP) {
+		const struct linux64_map_req *r = (const struct linux64_map_req *)a1;
+		if (r)
+			xnu_as_unnest_x86_64(r->as_handle, r->va, r->size);
+		return 0;
+	}
 	if (stage == LINUX64_CALL_AS_MAP) {
 		const struct linux64_map_req *r = (const struct linux64_map_req *)a1;
 		if (r)

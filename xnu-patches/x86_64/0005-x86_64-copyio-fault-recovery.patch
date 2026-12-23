@@ -1,0 +1,45 @@
+x86_64: copyio fault recovery for hosted XNU
+
+xnu.ko resolves an XNU kernel #PF with linux64_kernel_fault (vm_fault). When that fails, as for a copyout to an unmapped
+user address (a thread's stack guard, a bad pointer from user space), a Mac's kernel_trap resumes the copy at its
+recovery address (RECOVER in locore.s) and the system call returns EFAULT. Hosted x86_64 had no
+linux64_kernel_fault_recover, the symbol xnu.ko looks for, so such a fault ended the whole run (seen in Tahoe Recovery's
+multi-user boot: __bcopy writing a user stack address). Look the instruction up in recover_table as kernel_trap does.
+
+diff -u a/osfmk/i386/linux64_x86.c b/osfmk/i386/linux64_x86.c
+--- a/osfmk/i386/linux64_x86.c	2026-12-16 10:14:23.562931379 -0500
++++ b/osfmk/i386/linux64_x86.c	2026-12-16 10:14:23.563318979 -0500
+@@ -155,6 +155,33 @@
+ 	return vm_fault(map, cr2, fault_type, FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
+ }
+ 
++/*
++ * Where a faulting kernel instruction resumes when its fault cannot be resolved: the recovery table that copyio and the
++ * careful MSR accessors register (RECOVER in locore.s), as kernel_trap uses it. xnu.ko calls this when vm_fault fails
++ * for a kernel #PF (a copyin or copyout at an unmapped user address), so the copy returns EFAULT, as on a Mac, instead
++ * of ending the run. 0: no recovery for that instruction.
++ */
++struct linux64_recovery {
++	uintptr_t fault_addr;
++	uintptr_t recover_addr;
++};
++extern struct linux64_recovery recover_table[] __asm__("_recover_table");
++extern struct linux64_recovery recover_table_end[] __asm__("_recover_table_end");
++
++uint64_t linux64_kernel_fault_recover(uint64_t pc, uint64_t far, uint64_t esr);
++uint64_t
++linux64_kernel_fault_recover(uint64_t pc, uint64_t far, uint64_t esr)
++{
++	(void)far;
++	(void)esr;
++	for (struct linux64_recovery const *rp = recover_table; rp < recover_table_end; rp++) {
++		if (pc == rp->fault_addr) {
++			return rp->recover_addr;
++		}
++	}
++	return 0;
++}
++
+ extern void unix_syscall64(x86_saved_state_t *state);
+ extern void mach_call_munger64(x86_saved_state_t *state);
+ extern void machdep_syscall64(x86_saved_state_t *state);

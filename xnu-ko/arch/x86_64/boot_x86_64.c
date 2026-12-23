@@ -87,13 +87,20 @@ _Static_assert(sizeof(struct i386_boot_args) == 4096, "i386_boot_args must be 40
 unsigned char *xnu_fb_va;
 u64_t xnu_fb_size;
 
-static struct fki_region kern_pd, physmap_pd, physmap_pdpt, xnu_pml4;
+static struct fki_region kern_pd, physmap_pd, physmap_pdpt, xnu_pml4, xnu_pml5;
+/*
+ * With 5-level paging every CR3 XNU runs on is a PML5 around one of its PML4s (fki_x86_pml5_fill);
+ * xnu_kern_cr3 is the one around xnu_pml4, or xnu_pml4 itself with 4-level paging.
+ */
+static int xnu_la57;
+static u64_t xnu_kern_cr3;
 static unsigned long long *kern_pdpt;
 static int kern_pdpt_owned;
 static int pml4_physmap_owned;
 static int fault_reg;
 static struct fki_region kmap_pool;
 static unsigned int kmap_next;
+static u64_t kmap_free_pa;	/* freed page-table pages, linked through their first entry */
 static u64_t pdpt_owned_mask[8];
 
 #define XNU_MAX_USER_AS 128
@@ -101,22 +108,25 @@ struct xnu_user_as {
 	u64_t handle;
 	unsigned long long *pml4_va;
 	u64_t pml4_pa;
+	unsigned long long *pml5_va;	/* 5-level paging only */
+	u64_t cr3;			/* what CR3 holds for this address space */
 };
 static struct xnu_user_as user_as[XNU_MAX_USER_AS];
 
 static unsigned long long *kmap_pt_alloc(u64_t *pa_out);
 
-static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create)
+/* An address space's PML4; *cr3_out gets the value CR3 needs for it. */
+static unsigned long long *get_user_pml4(u64_t handle, u64_t *cr3_out, int create)
 {
 	if (!handle) {
-		if (pa_out)
-			*pa_out = xnu_pml4.pa;
+		if (cr3_out)
+			*cr3_out = xnu_kern_cr3;
 		return xnu_pml4.va;
 	}
 	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
 		if (user_as[i].handle == handle) {
-			if (pa_out)
-				*pa_out = user_as[i].pml4_pa;
+			if (cr3_out)
+				*cr3_out = user_as[i].cr3;
 			return user_as[i].pml4_va;
 		}
 	}
@@ -131,11 +141,22 @@ static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create
 					return 0;
 				user_as[i].pml4_va = va;
 				user_as[i].pml4_pa = pa;
+				user_as[i].cr3 = pa;
+			}
+			if (xnu_la57 && !user_as[i].pml5_va) {
+				u64_t pa = 0;
+				unsigned long long *va = kmap_pt_alloc(&pa);
+				if (!va)
+					return 0;
+				user_as[i].pml5_va = va;
+				user_as[i].cr3 = pa;
 			}
 			fki_x86_pml4_copy_kernel(user_as[i].pml4_va);
+			if (user_as[i].pml5_va)
+				fki_x86_pml5_fill(user_as[i].pml5_va, user_as[i].pml4_pa);
 			user_as[i].handle = handle;
-			if (pa_out)
-				*pa_out = user_as[i].pml4_pa;
+			if (cr3_out)
+				*cr3_out = user_as[i].cr3;
 			return user_as[i].pml4_va;
 		}
 	}
@@ -144,24 +165,50 @@ static unsigned long long *get_user_pml4(u64_t handle, u64_t *pa_out, int create
 
 void xnu_as_switch_x86_64(u64_t as_handle)
 {
-	u64_t pa = xnu_pml4.pa;
-	if (!get_user_pml4(as_handle, &pa, 1))
-		pa = xnu_pml4.pa;
-	xnu_W.xnu_cr3 = pa;
+	u64_t cr3 = xnu_kern_cr3;
+	if (!get_user_pml4(as_handle, &cr3, 1))
+		cr3 = xnu_kern_cr3;
+	xnu_W.xnu_cr3 = cr3;
+}
+
+static unsigned long long *kmap_pt_va(u64_t pa);
+
+/*
+ * Give back the page tables under a user page-directory entry: a PDPT (level 3), PD (2) or PT (1) and what it points to.
+ * Entries marked PTE_NESTED lead to the shared region's tables, which stay; large pages (bit 7) have none below them.
+ * Without this, every process that exits keeps its tables, and a boot with many short-lived processes runs the pool dry.
+ */
+static void kmap_pt_free_tree(u64_t e, int level)
+{
+	unsigned long long *t;
+
+	if (!(e & 1ULL) || (e & (1ULL << 9)) || (level < 3 && (e & (1ULL << 7))))
+		return;
+	t = kmap_pt_va(e & 0x000ffffffffff000ULL);
+	if (!t)
+		return;
+	if (level > 1)
+		for (int i = 0; i < 512; i++)
+			kmap_pt_free_tree(t[i], level - 1);
+	t[0] = kmap_free_pa;
+	kmap_free_pa = e & 0x000ffffffffff000ULL;
 }
 
 void xnu_as_destroy_x86_64(u64_t as_handle)
 {
 	if (!as_handle)
 		return;
+	xnu_last_fault_unmapped = 1;	/* a new process can fault where this one did */
 	for (int i = 0; i < XNU_MAX_USER_AS; i++) {
 		if (user_as[i].handle == as_handle) {
 			if (user_as[i].pml4_va) {
-				for (int j = 0; j < 256; j++)
+				for (int j = 0; j < 256; j++) {
+					kmap_pt_free_tree(user_as[i].pml4_va[j], 3);
 					user_as[i].pml4_va[j] = 0;
+				}
 			}
-			if (xnu_W.xnu_cr3 == user_as[i].pml4_pa)
-				xnu_W.xnu_cr3 = xnu_pml4.pa;
+			if (xnu_W.xnu_cr3 == user_as[i].cr3)
+				xnu_W.xnu_cr3 = xnu_kern_cr3;
 			user_as[i].handle = 0;
 			return;
 		}
@@ -242,12 +289,61 @@ int xnu_as_nest_x86_64(u64_t grand_handle, u64_t subord_handle, u64_t va_start, 
 	return 0;
 }
 
+/*
+ * pmap_unnest: XNU clears the grand pmap's directory entries over the range (a nested 1 GiB entry at once), and enters pages
+ * afresh in the grand pmap afterwards. Do the same here, or the grand pmap keeps pointing at the shared region's tables.
+ */
+void xnu_as_unnest_x86_64(u64_t handle, u64_t va, u64_t size)
+{
+	unsigned long long *pml4 = get_user_pml4(handle, 0, 0);
+
+	if (xnu_last_fault_far - va < size)
+		xnu_last_fault_unmapped = 1;
+	if (!pml4)
+		return;
+	for (u64_t off = 0; off < size;) {
+		u64_t v = va + off;
+		u64_t pdpt_e, pd_e;
+		unsigned long long *pdpt, *pd;
+		unsigned int pdpt_idx = (unsigned int)((v >> 30) & 511);
+
+		if (v >= 0x0000800000000000ULL)
+			break;
+		pdpt_e = pml4[(v >> 39) & 511];
+		pdpt = (pdpt_e & 1ULL) ? kmap_pt_va(pdpt_e & 0x000ffffffffff000ULL) : 0;
+		if (!pdpt) {
+			off += 1ULL << 30;
+			continue;
+		}
+		pd_e = pdpt[pdpt_idx];
+		if (pd_e & PTE_NESTED) {
+			pdpt[pdpt_idx] = 0;
+			off += 1ULL << 30;
+			continue;
+		}
+		pd = (pd_e & 1ULL) ? kmap_pt_va(pd_e & 0x000ffffffffff000ULL) : 0;
+		if (pd)
+			pd[(v >> 21) & 511] = 0;
+		off += 0x200000ULL;
+	}
+}
+
 static unsigned long long *kmap_pt_alloc(u64_t *pa_out)
 {
 	unsigned int max_pages = (unsigned int)(kmap_pool.size >> 12);
 	unsigned int idx;
 	unsigned long long *p;
 
+	if (kmap_free_pa) {	/* a page table freed with its address space */
+		u64_t pa = kmap_free_pa;
+
+		p = kmap_pt_va(pa);
+		kmap_free_pa = p[0];
+		*pa_out = pa;
+		for (int i = 0; i < 512; i++)
+			p[i] = 0;
+		return p;
+	}
 	if (!kmap_pool.va || kmap_next >= max_pages)
 		return 0;
 	idx = kmap_next++;
@@ -317,25 +413,11 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 				pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 				if (!pd)
 					return -22;
-				if (pd_e & PTE_NESTED) {
-					u64_t new_pd_pa = 0;
-					unsigned long long *new_pd;
-					for (int i = 0; i < 512; i++) {
-						if (!(pd[i] & 1ULL)) {
-							u64_t tmp_pa = 0;
-							if (!kmap_pt_alloc(&tmp_pa))
-								return -12;
-							pd[i] = tmp_pa | 7ULL;
-						}
-					}
-					new_pd = kmap_pt_alloc(&new_pd_pa);
-					if (!new_pd)
-						return -12;
-					for (int i = 0; i < 512; i++)
-						new_pd[i] = (pd[i] & ~PTE_NESTED) | PTE_NESTED;
-					pdpt[pdpt_idx] = new_pd_pa | 7ULL;
-					pd = new_pd;
-				}
+				/*
+				 * A nested entry (the shared region) is the other pmap's table, shared as XNU's own tables share it:
+				 * write through it. A private copy would go stale when XNU changes the shared entry (pageout, COW),
+				 * leaving user mappings of pages XNU has freed and reused.
+				 */
 			}
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
@@ -349,16 +431,6 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 				if (!pt)
 					return -22;
-				if (pt_e & PTE_NESTED) {
-					u64_t new_pt_pa = 0;
-					unsigned long long *new_pt = kmap_pt_alloc(&new_pt_pa);
-					if (!new_pt)
-						return -12;
-					for (int i = 0; i < 512; i++)
-						new_pt[i] = pt[i];
-					pd[pd_idx] = new_pt_pa | 7ULL;
-					pt = new_pt;
-				}
 			}
 			pt_idx = (unsigned int)((v >> 12) & 511);
 			pt[pt_idx] = (xnu_img.region.pa + p) | pte_flags | 4ULL;
@@ -369,7 +441,42 @@ int xnu_kmap_x86_64_as(u64_t as_handle, u64_t va, u64_t pa, u64_t size, unsigned
 			continue;
 		pdpt_idx = (unsigned int)((v >> 30) & 511);
 		if (pdpt_idx == 0) {
-			/* PDPT[0] is already 2M-mapped for XNU DRAM [0..boot_map). */
+			/*
+			 * PDPT[0] is 2M-mapped at boot for XNU DRAM [0..boot_map): virtual = KERNEL_BASE + physical, which is how the
+			 * kernel image is mapped. XNU's own allocations (kmem, zone pages) start right above the image, in the same
+			 * window, and are backed by whatever page the VM hands out: a mapping to any other page than the identity one
+			 * has to replace it, or the address stays on the wrong page, one somebody else owns.
+			 */
+			unsigned long long *kpd = kern_pd.va;
+			u64 ident = v - XNU_X86_KERNEL_BASE;
+
+			pd_idx = (unsigned int)((v >> 21) & 511);
+			pt_idx = (unsigned int)((v >> 12) & 511);
+			pt_e = kpd[pd_idx];
+			if (!(pt_e & 1ULL))
+				continue;
+			if (pt_e & (1ULL << 7)) {		/* still a 2M page */
+				u64 pt_pa = 0;
+
+				if (p == ident)
+					continue;		/* what is mapped already */
+				if (p >= xnu_img.region.size)
+					return -22;
+				pt = kmap_pt_alloc(&pt_pa);
+				if (!pt)
+					return -12;
+				for (int i = 0; i < 512; i++)
+					pt[i] = (xnu_img.region.pa + (((u64)pd_idx << 21) | ((u64)i << 12))) | 3ULL;	/* identity, RWX */
+				fki_window_set(&kpd[pd_idx], pt_pa | 3ULL);
+			} else {
+				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
+				if (!pt)
+					return -22;
+			}
+			last_slot = &pt[pt_idx];
+			/* the identity page keeps its RWX; anything else is mapped as XNU asked */
+			last_pte = (xnu_img.region.pa + p) | (p == ident ? 3ULL : pte_flags);
+			*last_slot = last_pte;
 			continue;
 		}
 		if (pdpt_idx >= 510)
@@ -424,6 +531,8 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 {
 	unsigned long long *last_slot = 0;
 
+	if (xnu_last_fault_far - va < size)
+		xnu_last_fault_unmapped = 1;
 	if (!kern_pdpt)
 		return 0;
 	for (u64_t off = 0; off < size; off += 4096ULL) {
@@ -446,14 +555,14 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 				continue;
 			pdpt_idx = (unsigned int)((v >> 30) & 511);
 			pd_e = pdpt[pdpt_idx];
-			if (!(pd_e & 1ULL) || (pd_e & PTE_NESTED))
+			if (!(pd_e & 1ULL))
 				continue;
 			pd = kmap_pt_va(pd_e & 0x000ffffffffff000ULL);
 			if (!pd)
 				continue;
 			pd_idx = (unsigned int)((v >> 21) & 511);
 			pt_e = pd[pd_idx];
-			if (!(pt_e & 1ULL) || (pt_e & PTE_NESTED))
+			if (!(pt_e & 1ULL))
 				continue;
 			pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
 			if (!pt)
@@ -465,7 +574,21 @@ int xnu_kunmap_x86_64_as(u64_t as_handle, u64_t va, u64_t size)
 		if (v < XNU_X86_KERNEL_BASE || v >= XNU_X86_VA_HI)
 			continue;
 		pdpt_idx = (unsigned int)((v >> 30) & 511);
-		if (pdpt_idx == 0 || pdpt_idx >= 510)
+		if (pdpt_idx == 0) {
+			/* only what was replaced above: the rest of the window is the boot-time identity mapping */
+			unsigned long long *kpd = kern_pd.va;
+
+			pt_e = kpd[(v >> 21) & 511];
+			if ((pt_e & 1ULL) && !(pt_e & (1ULL << 7))) {
+				pt = kmap_pt_va(pt_e & 0x000ffffffffff000ULL);
+				if (pt) {
+					last_slot = &pt[(v >> 12) & 511];
+					*last_slot = 0;
+				}
+			}
+			continue;
+		}
+		if (pdpt_idx >= 510)
 			continue;
 		if (!(pdpt_owned_mask[pdpt_idx >> 6] & (1ULL << (pdpt_idx & 63))))
 			continue;
@@ -522,6 +645,7 @@ void xnu_boot_cleanup_x86_64(void)
 		fki_contig_free(&kmap_pool);
 		kmap_pool.va = 0;
 		kmap_next = 0;
+		kmap_free_pa = 0;
 	}
 	if (pml4_physmap_owned) {
 		fki_x86_pml4_set(480, 0);
@@ -540,6 +664,13 @@ void xnu_boot_cleanup_x86_64(void)
 		user_as[i].handle = 0;
 		user_as[i].pml4_va = 0;
 		user_as[i].pml4_pa = 0;
+		user_as[i].pml5_va = 0;
+		user_as[i].cr3 = 0;
+	}
+	xnu_kern_cr3 = 0;
+	if (xnu_pml5.va) {
+		fki_contig_free(&xnu_pml5);
+		xnu_pml5.va = 0;
 	}
 	if (xnu_pml4.va) {
 		fki_contig_free(&xnu_pml4);
@@ -580,7 +711,11 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	xnu_logkv("xnu: contiguous DRAM phys", xnu_img.region.pa);
 	xnu_logkv("xnu: contiguous DRAM size", xnu_img.region.size);
 
-	/* Map up to 1 GiB of DRAM into PML4[511].PDPT[0] (KERNEL_BASE) and PML4[480].PDPT[0] (PHYSMAP) */
+	/*
+	 * Map up to 1 GiB of DRAM into PML4[511].PDPT[0] (KERNEL_BASE) and PML4[480].PDPT[0] (PHYSMAP). With 5-level
+	 * paging these are entries of the PML4 under PML5[511], which holds the same addresses.
+	 */
+	xnu_la57 = fki_x86_la57();
 	boot_map = xnu_img.region.size;
 	if (boot_map > (1ULL << 30))
 		boot_map = (1ULL << 30);
@@ -594,6 +729,7 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 		return -12;
 	}
 	kmap_next = 0;
+	kmap_free_pa = 0;
 	for (int i = 0; i < 8; i++)
 		pdpt_owned_mask[i] = 0;
 
@@ -630,8 +766,18 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	fki_window_set(&kern_pdpt[0], kern_pd.pa | (1ULL << 1) | 1ULL);
 	kern_pdpt_owned = 1;
 	fki_x86_pml4_copy_kernel(xnu_pml4.va);
-	xnu_W.xnu_cr3 = xnu_pml4.pa;
-	xnu_logs("xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped");
+	xnu_kern_cr3 = xnu_pml4.pa;
+	if (xnu_la57) {
+		if (fki_contig_alloc(4096, &xnu_pml5)) {
+			xnu_logs("xnu: failed to allocate the PML5");
+			return -12;
+		}
+		fki_x86_pml5_fill(xnu_pml5.va, xnu_pml4.pa);
+		xnu_kern_cr3 = xnu_pml5.pa;
+	}
+	xnu_W.xnu_cr3 = xnu_kern_cr3;
+	xnu_logs(xnu_la57 ? "xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped, 5-level paging"
+			  : "xnu: x86_64 kernel window (PML4[511].PDPT[0]) & physmap (PML4[480]) mapped");
 
 	unsigned char *base = (unsigned char *)XNU_X86_KERNEL_BASE;
 	err = macho_copy(&xnu_img, base + image_off);
@@ -662,7 +808,7 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	mm[0].Attribute = 0xfULL;
 
 	adt_init(&a, base + off_dt, 0x10000);
-	adt_node(&a, 2, 4); /* / */
+	adt_node(&a, 2, 5); /* / */
 	adt_prop_str(&a, "name", "device-tree");
 	adt_prop_str(&a, "model", "MacPro7,1");
 	adt_node(&a, 4, 0); /* /chosen */
@@ -684,10 +830,30 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	adt_prop_u64(&a, "timebase-frequency", fki_counter_frequency());
 	adt_node(&a, 1, 0); /* /defaults */
 	adt_prop_str(&a, "name", "defaults");
+	/* IOPlatformExpertDevice puts an in-memory IODTNVRAM on /options when the node exists. Tahoe's kernelmanagerd
+	 * stops with "NVRAM isn't supported on this system?" without it, and with no kernelmanagerd the IOKit registry
+	 * never goes quiet, so WindowServer waits in IOKitWaitQuiet forever. */
+	adt_node(&a, 1, 0); /* /options */
+	adt_prop_str(&a, "name", "options");
 	adt_node(&a, 1, 1); /* /efi */
 	adt_prop_str(&a, "name", "efi");
-	adt_node(&a, 1, 0); /* /efi/platform */
+	adt_node(&a, 4, 0); /* /efi/platform */
 	adt_prop_str(&a, "name", "platform");
+	{
+		/*
+		 * The machine's SMBIOS UUID on a Mac. XNU derives IOPlatformUUID from it, which gethostuuid() waits for (and
+		 * cfprefsd with it). A fixed one: the same machine on every boot, as ByHost preferences and keychains expect.
+		 */
+		static const unsigned char system_id[16] = {
+			0x78, 0x6e, 0x75, 0x6c, 0x69, 0x6e, 0x75, 0x78, 0x2d, 0x78, 0x38, 0x36, 0x5f, 0x36, 0x34, 0x01
+		};
+		adt_prop(&a, "system-id", system_id, sizeof(system_id));
+	}
+	/* tsc_init takes the TSC's rate from these when the hypervisor publishes none (KVM without invariant TSC, as when
+	 * nested under Hyper-V): it would otherwise read MSR_FLEX_RATIO and MSR_PLATFORM_INFO, which KVM does not
+	 * implement (#GP). The bus is the TSC, as in the boot args' FSBFrequency. */
+	adt_prop_u64(&a, "FSBFrequency", fki_counter_frequency());
+	adt_prop_u64(&a, "TSCFrequency", fki_counter_frequency());
 	if (a.err) {
 		xnu_logs("xnu: ADT overflow");
 		return -22;
@@ -731,7 +897,16 @@ int xnu_boot_m2_x86_64(int ram_mb, const char *cmdline_extra)
 	ba->FSBFrequency = fki_counter_frequency();
 
 	const char *cmd = (cmdline_extra && cmdline_extra[0]) ? cmdline_extra : "-v serial=3 debug=0x8";
-	x_memcpy(ba->CommandLine, cmd, x_strlen(cmd) + 1);
+	/* -nomt_core keeps XNU off the core PMU (osfmk/x86_64/cpc_x86_64.c), whatever else the boot args say: Linux owns
+	 * it (perf, the NMI watchdog), and a guest's PMU need not take what XNU writes there (a KVM guest on Granite Rapids
+	 * took a #GP in cpc_machine_regs_reset). */
+	static const char pmu_off[] = "-nomt_core ";
+	unsigned long n = x_strlen(cmd);
+	if (n > sizeof(ba->CommandLine) - sizeof(pmu_off))
+		n = sizeof(ba->CommandLine) - sizeof(pmu_off);
+	x_memcpy(ba->CommandLine, pmu_off, sizeof(pmu_off) - 1);
+	x_memcpy(ba->CommandLine + sizeof(pmu_off) - 1, cmd, n);
+	ba->CommandLine[sizeof(pmu_off) - 1 + n] = 0;
 
 	/* Wire LINUX64 symbols */
 	u64_t a_vstart = macho_sym(&xnu_img, "_vstart");

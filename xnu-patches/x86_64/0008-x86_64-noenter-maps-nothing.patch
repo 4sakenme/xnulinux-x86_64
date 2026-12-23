@@ -1,0 +1,19 @@
+x86_64: pmap_enter(PMAP_OPTIONS_NOENTER) enters nothing
+
+vm_fault asks for the page tables to be expanded, with the page lock released, by calling pmap_enter_options with page 0,
+no protection and PMAP_OPTIONS_NOENTER; the pmap expands and returns KERN_SUCCESS without entering a mapping. The hosted
+wrapper took that success for an entered mapping and had the host map the address to XNU's physical page 0 (the kernel
+image's first page): a readable mapping XNU knows nothing of, never removed, in a user address space or, for a kernel
+address, where XNU expects a fault. Pass such a call on to the host only when something was entered.
+
+--- a/osfmk/i386/pmap_x86_common.c	2026-12-16 12:00:43.182101051 -0500
++++ b/osfmk/i386/pmap_x86_common.c	2026-12-16 12:00:43.199996451 -0500
+@@ -711,7 +711,7 @@
+ {
+ 	kern_return_t kr = pmap_enter_options_internal(pmap, vaddr, pn, prot, fault_type,
+ 	    flags, wired, options, arg, mapping_type);
+-	if (kr == KERN_SUCCESS && linux64_hook &&
++	if (kr == KERN_SUCCESS && linux64_hook && !(options & PMAP_OPTIONS_NOENTER) &&
+ 	    (pmap == kernel_pmap || (uint64_t)vaddr < 0x0000800000000000ULL)) {
+ 		struct linux64_map_req req = {
+ 			.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,

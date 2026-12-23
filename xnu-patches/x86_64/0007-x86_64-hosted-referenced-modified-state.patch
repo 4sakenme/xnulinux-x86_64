@@ -1,0 +1,67 @@
+x86_64: referenced/modified state for the hosted pmap
+
+On x86 XNU learns that a page was written from the D bit in the PTEs it keeps (phys_attribute_test/_clear, pmap_disconnect,
+pmap_page_protect). A hosted XNU's PTEs are never walked by the CPU: the CPU walks the host's copy of the tables
+(xnu.ko's boot_x86_64.c), so XNU never sees a page written. The VM then treats every page as clean: under memory
+pressure it frees dirty pages instead of paging them out (an anonymous page comes back as zeros, a tmpfs page loses its
+data), which breaks daemons in ways that look like memory corruption (Tahoe Recovery's multi-user boot). XNU has the
+same problem for EPT without A/D bits and solves it by treating a writable mapping as modified; do the same here:
+ - pmap_enter marks a writable mapping modified (PTE and page attribute);
+ - phys_attribute_clear does not clear 'modified' while a writable mapping of the page exists (the next store would leave
+   no trace), unless it is write-protecting the mapping (PMAP_OPTIONS_CLEAR_WRITE);
+ - and PMAP_OPTIONS_CLEAR_WRITE now reaches the host's tables (a store would otherwise go through unnoticed).
+The referenced bit is left to its clear/refault cycle: pages not touched since their last clear look unreferenced and
+are paged out first, as without A bits.
+
+--- a/osfmk/i386/pmap_x86_common.c	2026-12-16 11:30:08.205459614 -0500
++++ b/osfmk/i386/pmap_x86_common.c	2026-12-16 11:30:08.221895414 -0500
+@@ -944,7 +944,7 @@
+ 
+ 		if (prot & VM_PROT_WRITE) {
+ 			template |= PTE_WRITE(is_ept);
+-			if (is_ept && !pmap_ept_support_ad) {
++			if ((is_ept && !pmap_ept_support_ad) || (!is_ept && linux64_hook)) {
+ 				template |= PTE_MOD(is_ept);
+ 				if (old_pa_locked) {
+ 					assert(IS_MANAGED_PAGE(pai));
+@@ -1298,7 +1298,7 @@
+ 	}
+ 	if (prot & VM_PROT_WRITE) {
+ 		template |= PTE_WRITE(is_ept);
+-		if (is_ept && !pmap_ept_support_ad) {
++		if ((is_ept && !pmap_ept_support_ad) || (!is_ept && linux64_hook)) {
+ 			template |= PTE_MOD(is_ept);
+ 			if (IS_MANAGED_PAGE(pai)) {
+ 				pmap_phys_attributes[pai] |= PHYS_MODIFIED;
+@@ -2226,6 +2226,12 @@
+ 				/* which bits to clear for this PTE? */
+ 				if (!is_ept) {
+ 					pte_bits &= bits;
++					if (linux64_hook && (bits & PHYS_MODIFIED) && (*pte & PTE_WRITE(is_ept)) &&
++					    !(options & PMAP_OPTIONS_CLEAR_WRITE)) {
++						/* hosted: a store through this mapping leaves no trace in this PTE, so it stays modified */
++						pte_bits &= ~PTE_MOD(is_ept);
++						ept_keep_global_mod = TRUE;
++					}
+ 				} else {
+ 					pte_bits &= ept_bits_to_clear;
+ 				}
+@@ -2239,6 +2245,18 @@
+ 			 */
+ 			if (pte_bits) {
+ 				pmap_update_pte(is_ept, pte, pte_bits, 0, true);
++				if (linux64_hook && !is_ept && (pte_bits & PTE_WRITE(is_ept)) &&
++				    (pmap == kernel_pmap || (uint64_t)va < 0x0000800000000000ULL)) {
++					struct linux64_map_req req = {
++						.as_handle = (pmap == kernel_pmap) ? 0ULL : (uint64_t)(uintptr_t)pmap,
++						.va = (uint64_t)va,
++						.pa = (uint64_t)pn << PAGE_SHIFT,
++						.size = PAGE_SIZE,
++						.prot = LINUX64_PROT_READ | ((*pte & INTEL_PTE_NX) ? 0 : LINUX64_PROT_EXEC) |
++						    ((pmap != kernel_pmap) ? LINUX64_PROT_USER : 0),
++					};
++					linux64_call(LINUX64_CALL_KMAP, &req);
++				}
+ 
+ 				/* Ensure all processors using this translation
+ 				 * invalidate this TLB entry. The invalidation

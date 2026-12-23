@@ -32,6 +32,11 @@ for name in sys.argv[4:]:
     info = plistlib.load(open(SRC / plist, 'rb'))
     if bundle and not str(info.get('CFBundleIdentifier', '')).startswith('com.'):   # left to the build ($(PRODUCT_BUNDLE_IDENTIFIER))
         info['CFBundleIdentifier'] = bundle
+    if name == 'IOGraphicsFamily':
+        # This IODisplayWrangler (IOGraphics 576) has no newUserClient of its own, so IOService's makes the class named here.
+        # IOAccelCreateAccelID opens it (type 0) for the IDs of CoreDisplay's virtual framebuffers; without one they stay
+        # unlinked and WindowServer faults counting its displays.
+        info['IOKitPersonalities']['IODisplayWrangler']['IOUserClientClass'] = 'IOAccelerationUserClient'
     objects = json.loads((O / name / 'objects.json').read_text())
     for c in compat:
         objects += json.loads((O / 'compat' / c / 'objects.json').read_text())
